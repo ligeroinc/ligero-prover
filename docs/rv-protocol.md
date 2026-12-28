@@ -17,7 +17,17 @@ build/batch/riscv_batch verify --elf build/rv.elf --io build/rv.txt --steps 35 -
 
 For the CPU baseline use `build/batch/riscv_batch prove --backend cpu` with the same other options. The prover checks the written file before reporting success. Always check the command exit status. A failed command may leave a partial or invalid file. For another guest supply a static ELF and a text file containing two unsigned decimal 32-bit integers per run, input and expected output in register a0. Both are public. The fixture generator computes the expected results independently of instruction execution. The verifier takes these expected results from the file. It does no guest emulation.
 
-`describe` derives row counts and sizes without running the guest. `trace` executes it and validates the expected outputs without producing a proof. The block size is 1–4096, the logic limb width is 4 or 8 and K is a power of two from 256 to 131072. Workers range from one to eight. The optional `--range-limb 13` changes the range tables and keeps the logic tables at the width set by `--limb`. Pass the same width to the verifier. The default range width of 8 preserves the original statement. For WebGPU proving, `--ntt base|shared512|radix4|radix8` selects the transform implementation. Native WebGPU and Chrome default to `radix4` with 512-element tiles for K ≥ 512. At K = 256 only `base` is supported and is selected automatically. Verification needs no transform flag. Large or dense shapes may require smaller blocks to fit the template budget.
+`describe` derives row counts and sizes without running the guest. `trace` executes it and validates the expected outputs without producing a proof. The block size is 1–4096, the logic limb width is 4 or 8 and K is a power of two from 256 to 131072. Workers range from one to eight. The optional `--range-limb 13` changes the range tables and keeps the logic tables at the width set by `--limb`. Pass the same width to the verifier. The default range width of 8 preserves the original statement. Large or dense shapes may require smaller blocks to fit the template budget.
+
+Native WebGPU and Chrome accept `--ntt r8-t2048` and the other [benchmarked configurations](rv-goldilocks-profile.md). Combine a radix of 2, 4, 8 or 16 with a tile size of 256, 512, 1024 or 2048 up to K. The original names `base`, `shared512`, `radix4` and `radix8` map to `r2-t256`, `r2-t512`, `r4-t512` and `r8-t512` respectively. Verification needs no transform flag.
+
+When you omit `--ntt`, the backend selects the following defaults.
+
+| Packing K | Native WebGPU | Chrome |
+| --- | --- | --- |
+| 256 | `base` | `base` |
+| 512 or 1,024 | `radix4` | `radix4` |
+| 2,048 to 131,072 | `r8-t2048` | `radix4` |
 
 ## Relation and layout
 

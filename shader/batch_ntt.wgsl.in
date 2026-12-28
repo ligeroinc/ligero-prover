@@ -17,7 +17,8 @@ struct Settings {
 @group(0) @binding(3) var<uniform> cfg : Settings;
 
 const threads = @BATCH_NTT_THREADS@u;
-const tile_size = 2u * threads;
+const tile_size = @BATCH_NTT_TILE@u;
+const half_tile = tile_size / 2u;
 var<workgroup> tile : array<bigint, tile_size>;
 
 struct Pair {
@@ -45,24 +46,34 @@ fn inverse_pass(@builtin(global_invocation_id) id : vec3u) {
 fn inverse_local(@builtin(workgroup_id) group : vec3u,
                  @builtin(local_invocation_index) i : u32) {
     let base = group.y * cfg.m + group.x * tile_size;
-    tile[i] = src_rows[base + i];
-    tile[i + threads] = src_rows[base + i + threads];
+    // A compile-time trip count of 1, 2 or 4 butterflies per lane keeps
+    // large Goldilocks tiles within the 256-invocation workgroup limit.
+    for (var offset = 0u; offset < half_tile; offset += threads) {
+        let p = offset + i;
+        tile[p] = src_rows[base + p];
+        tile[p + half_tile] = src_rows[base + p + half_tile];
+    }
     workgroupBarrier();
 
-    for (var h = threads; h > 1u; h >>= 1u) {
-        let j = i & (h - 1u);
-        let k = 2u * i - j;
-        let v = inverse_butterfly(tile[k], tile[k + h], j, h);
-        tile[k] = v.lo;
-        tile[k + h] = v.hi;
+    for (var h = half_tile; h > 1u; h >>= 1u) {
+        for (var offset = 0u; offset < half_tile; offset += threads) {
+            let p = offset + i;
+            let j = p & (h - 1u);
+            let k = 2u * p - j;
+            let v = inverse_butterfly(tile[k], tile[k + h], j, h);
+            tile[k] = v.lo;
+            tile[k + h] = v.hi;
+        }
         workgroupBarrier();
     }
 
     // h=1 has unit twiddles. Fuse it with the two scale multiplications.
-    let k = 2u * i;
-    let v = inverse_last(tile[k], tile[k + 1u], group.x * tile_size + k);
-    src_rows[base + k] = v.lo;
-    src_rows[base + k + 1u] = v.hi;
+    for (var offset = 0u; offset < half_tile; offset += threads) {
+        let k = 2u * (offset + i);
+        let v = inverse_last(tile[k], tile[k + 1u], group.x * tile_size + k);
+        src_rows[base + k] = v.lo;
+        src_rows[base + k + 1u] = v.hi;
+    }
 }
 
 // In bit-reversed order, zero extension inserts N/M-1 zeros *after each*
@@ -73,21 +84,30 @@ fn forward_local(@builtin(workgroup_id) group : vec3u,
                  @builtin(local_invocation_index) i : u32) {
     let copies = cfg.n / cfg.m;
     let src = group.y * cfg.m + group.x * (tile_size / copies);
-    tile[i] = src_rows[src + i / copies];
-    tile[i + threads] = src_rows[src + (i + threads) / copies];
+    for (var offset = 0u; offset < half_tile; offset += threads) {
+        let p = offset + i;
+        tile[p] = src_rows[src + p / copies];
+        tile[p + half_tile] = src_rows[src + (p + half_tile) / copies];
+    }
     workgroupBarrier();
 
     for (var h = copies; h < tile_size; h <<= 1u) {
-        let j = i & (h - 1u);
-        let k = 2u * i - j;
-        let v = forward_butterfly(tile[k], tile[k + h], j, h);
-        tile[k] = v.lo;
-        tile[k + h] = v.hi;
+        for (var offset = 0u; offset < half_tile; offset += threads) {
+            let p = offset + i;
+            let j = p & (h - 1u);
+            let k = 2u * p - j;
+            let v = forward_butterfly(tile[k], tile[k + h], j, h);
+            tile[k] = v.lo;
+            tile[k + h] = v.hi;
+        }
         workgroupBarrier();
     }
     let dst = group.y * cfg.n + group.x * tile_size;
-    dst_rows[dst + i] = tile[i];
-    dst_rows[dst + i + threads] = tile[i + threads];
+    for (var offset = 0u; offset < half_tile; offset += threads) {
+        let p = offset + i;
+        dst_rows[dst + p] = tile[p];
+        dst_rows[dst + p + half_tile] = tile[p + half_tile];
+    }
 }
 
 // One global dispatch per h from tile_size up through N/2. The final

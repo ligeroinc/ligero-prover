@@ -133,11 +133,11 @@ extern "C" EMSCRIPTEN_KEEPALIVE int rv_prove(const uint8_t* data,size_t length,
     auto m=prove_to_stream(trace.job,{k,workers,true},stream);
     const double done=emscripten_get_now();
     send(Close);
-    std::printf(R"({"retired":%llu,"queries":%llu,"fields":%llu,"triples":%llu,"base_rows":%llu,"aux_rows":%llu,"bytes":%llu,"window":%llu,"preprocess":%.6f,"emulate":%.6f,"commit":%.6f,"reciprocal":%.6f,"tests":%.6f,"open":%.6f,"prove":%.6f})" "\n",
+    std::printf(R"({"retired":%llu,"queries":%llu,"fields":%llu,"triples":%llu,"base_rows":%llu,"aux_rows":%llu,"bytes":%llu,"window":%llu,"preprocess":%.6f,"emulate":%.6f,"commit":%.6f,"reciprocal":%.6f,"tests":%.6f,"open":%.6f,"prove":%.6f,"controller":%s})" "\n",
         (unsigned long long)trace.retired,(unsigned long long)m.queries,(unsigned long long)m.fields,
         (unsigned long long)m.triples,(unsigned long long)m.base_rows,(unsigned long long)m.aux_rows,
         (unsigned long long)m.bytes,(unsigned long long)m.window,(layout-start)/1000.,(ready-layout)/1000.,
-        m.commit,m.reciprocal,m.tests,m.open,(done-start)/1000.);
+        m.commit,m.reciprocal,m.tests,m.open,(done-start)/1000.,m.controller_json().c_str());
     return 0;
 } catch(const std::exception& e) {
     std::fprintf(stderr,"%s\n",e.what());

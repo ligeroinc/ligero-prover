@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <deque>
 #include <optional>
+#include <sstream>
 #include <thread>
 
 namespace ligero::vm::zkp::rv {
@@ -365,7 +366,14 @@ public:
 #endif
 };
 
+struct Timer {
+    double& seconds;
+    Clock::time_point start=Clock::now();
+    ~Timer() { seconds+=std::chrono::duration<double>(Clock::now()-start).count(); }
+};
+
 struct Engine : Layout {
+    ControllerTimes time{};
     Pool pool;
     Codec codec;
 #ifdef LIGERO_BATCH_WEBGPU
@@ -415,7 +423,10 @@ struct Engine : Layout {
     }
     Vec open(View raw,const std::vector<size_t>& cols,bool auxiliary,bool defer) {
 #ifdef LIGERO_BATCH_WEBGPU
-        if(gpu) return gpu->gather(raw,cols,auxiliary,defer);
+        if(gpu) {
+            Timer measure{time.backend};
+            return gpu->gather(raw,cols,auxiliary,defer);
+        }
 #endif
         Vec out(raw.size()/k*cols.size());
         pool.parallel(raw.size()/k,[&](size_t start,size_t end) {
@@ -426,7 +437,10 @@ struct Engine : Layout {
     }
     void test(Span sums,View raw,View coeff,const Weights& w,bool auxiliary) {
 #ifdef LIGERO_BATCH_WEBGPU
-        if(gpu) return gpu->test(raw,coeff,w.code,w.linear,w.quad,auxiliary);
+        if(gpu) {
+            Timer measure{time.backend};
+            return gpu->test(raw,coeff,w.code,w.linear,w.quad,auxiliary);
+        }
 #endif
         Vec data=encode(raw);
         pool.parallel(n,[&](size_t start,size_t end){dot(sums,data,coeff,w,start,end);});
@@ -460,14 +474,14 @@ struct Block {
 // Consume in statement order even if later blocks are ready first. Drain
 // outstanding jobs on all exits before releasing the statement or challenges.
 template<class Fn>
-void replay(Pool& pool,const Family& family,size_t window,const Lookup* lookup,
+void replay(Engine& p,const Family& family,size_t window,const Lookup* lookup,
             bool histogram,Fn visit) {
     std::deque<std::future<Block>> pending;
     size_t submitted=0;
     try {
         for(size_t i=0;i<family.count;++i) {
             while(submitted<family.count && pending.size()<window) {
-                pending.push_back(pool.submit([&,b=submitted++] {
+                pending.push_back(p.pool.submit([&,b=submitted++] {
                     Block result{family.capture(b,histogram)};
                     auto& f=result.frame;
                     auto& s=family.shape;
@@ -479,7 +493,11 @@ void replay(Pool& pool,const Family& family,size_t window,const Lookup* lookup,
             }
             auto next=std::move(pending.front());
             pending.pop_front();
-            visit(i,next.get());
+            auto ready=[&] {
+                Timer measure{p.time.wait};
+                return next.get();
+            };
+            visit(i,ready());
         }
     } catch(...) {
         for(auto& task:pending) task.wait();
@@ -541,6 +559,7 @@ struct Private {
     size_t window{};
     bool device_aux{};
     Vec rows(Engine& p,const Shape& shape,const Block& block,size_t family,size_t b,bool aux) {
+        Timer measure{aux?p.time.auxiliary:p.time.base};
         Vec raw=aux ? aux_rows(p,shape,block,device_aux) : base_rows(p,shape,block.frame);
         pad(raw,p,secret,family,b,aux);
         if(aux && hooks && hooks->change_aux) hooks->change_aux(family,b,raw);
@@ -568,6 +587,7 @@ struct Private {
         // shorter and is always the rightmost child, just as in Frontier.
         size_t pending_tiles=0;
         auto device_push=[&](View tile,bool encoded) {
+            Timer measure{p.time.backend};
             p.gpu->push(tile,encoded,aux && device_aux);
             if(++pending_tiles==GPU::commitment_chunk) {
                 hashes.push(p.gpu->finish_commit());
@@ -587,8 +607,9 @@ struct Private {
         for(size_t j=0;j<job.families.size();++j) {
             auto& family=job.families[j];
             auto& s=family.shape;
-            replay(p.pool,family,window,lookup,!aux,[&](size_t b,Block block){
+            replay(p,family,window,lookup,!aux,[&](size_t b,Block block){
                 if(!aux) {
+                    Timer measure{p.time.histogram};
                     Counts hits(job.tables.size());
                     for(auto h:block.frame.hits) ++hits.at(h);
                     histogram.push(std::move(hits));
@@ -603,7 +624,10 @@ struct Private {
             for(size_t i=0;i<totals.size();++i) counts[p.normal(i)]=totals[i];
             pad(counts,p,secret,job.families.size(),0,0);
             push(counts,p.rows(totals.size()),0);
-            masks=p.masks(secret);
+            {
+                Timer measure{p.time.masks};
+                masks=p.masks(secret);
+            }
 #ifdef LIGERO_BATCH_WEBGPU
             if(p.gpu) device_push(masks,true);
             else
@@ -611,7 +635,10 @@ struct Private {
             hashes.push(p.columns(masks,p.n));
         }
 #ifdef LIGERO_BATCH_WEBGPU
-        if(pending_tiles) hashes.push(p.gpu->finish_commit());
+        if(pending_tiles) {
+            Timer measure{p.time.backend};
+            hashes.push(p.gpu->finish_commit());
+        }
 #endif
         tree=hashes.finish();
     }
@@ -700,6 +727,7 @@ TestValues evaluate(Engine& p,const Job& job,const Lookup& lookup,Transcript& t,
     // Keep [tile][trial][row][column] contiguous so each GPU cache entry
     // can be uploaded once and reused for every block of this family.
     auto coefficients=[&](size_t rows,size_t triples,auto source) {
+        Timer measure{p.time.coefficients};
         Vec packed(test_repetitions*(rows+3*triples)*coeff_width);
         p.tiles(rows,triples,[&](size_t offset,size_t count,size_t) {
             for(size_t d=0;d<test_repetitions;++d) {
@@ -719,6 +747,7 @@ TestValues evaluate(Engine& p,const Job& job,const Lookup& lookup,Transcript& t,
         Vec sums;
 #ifdef LIGERO_BATCH_WEBGPU
         if(p.gpu) {
+            Timer measure{p.time.backend};
 #ifdef __EMSCRIPTEN__
             if(j) p.gpu->next_family();
             else
@@ -740,10 +769,13 @@ TestValues evaluate(Engine& p,const Job& job,const Lookup& lookup,Transcript& t,
             const auto& family=job.families[j];
             const auto& s=family.shape;
             std::array<std::optional<Template>,test_repetitions> matrices;
-            p.pool.parallel(test_repetitions,[&](size_t start,size_t end) {
-                for(size_t d=start;d<end;++d)
-                    matrices[d].emplace(p,s,lookup,trials[d].linear,trials[d].balance);
-            });
+            {
+                Timer measure{p.time.coefficients};
+                p.pool.parallel(test_repetitions,[&](size_t start,size_t end) {
+                    for(size_t d=start;d<end;++d)
+                        matrices[d].emplace(p,s,lookup,trials[d].linear,trials[d].balance);
+                });
+            }
             base=coefficients(p.rows(s.wires),p.rows(s.products),[&](size_t d)->View {return matrices[d]->base;});
             aux=coefficients(0,p.aux(s)/3,[&](size_t d)->View {return matrices[d]->aux;});
             for(auto& matrix:matrices) {
@@ -760,7 +792,7 @@ TestValues evaluate(Engine& p,const Job& job,const Lookup& lookup,Transcript& t,
                 process(true,0,p.aux(s)/3,data,aux);
                 for(auto& trial:trials) trial.power*=trial.rho;
             };
-            if(prover) replay(p.pool,family,prover->window,&lookup,false,visit);
+            if(prover) replay(p,family,prover->window,&lookup,false,visit);
             else {
                 Block dummy;
                 for(size_t i=0;i<family.count;++i) visit(i,dummy);
@@ -781,6 +813,7 @@ TestValues evaluate(Engine& p,const Job& job,const Lookup& lookup,Transcript& t,
 #ifdef LIGERO_BATCH_WEBGPU
         if(p.gpu) {
             if(device_coeff && j<job.families.size()) continue;
+            Timer measure{p.time.backend};
             sums=p.gpu->finish_tests();
         }
 #endif
@@ -810,6 +843,7 @@ void open(Engine& p,const Job& job,const Lookup& lookup,const Transcript& t,
             auto opened=p.open(raw,t.cols,auxiliary,defer);
             if(!defer) {
                 require(opened.size()*sizeof(F)==staged,"unexpected opening batch size");
+                Timer measure{p.time.output};
                 write_vec(out,opened);
                 uploaded=staged=queued=0;
             }
@@ -818,12 +852,13 @@ void open(Engine& p,const Job& job,const Lookup& lookup,const Transcript& t,
     for(size_t j=0;j<job.families.size();++j) {
         auto& family=job.families[j];
         auto& s=family.shape;
-        replay(p.pool,family,prover.window,&lookup,false,[&](size_t b,Block block){
+        replay(p,family,prover.window,&lookup,false,[&](size_t b,Block block){
             pull(prover.rows(p,s,block,j,b,false),p.rows(s.wires),p.rows(s.products));
             pull(prover.rows(p,s,block,j,b,true),0,p.aux(s)/3,prover.device_aux);
         });
     }
     pull(prover.counts,p.rows(job.tables.size()),0,false,true);
+    Timer measure{p.time.output};
     write_vec(out,gather(prover.masks,p.n,t.cols));
 }
 void check_degree(Engine& p,const Transcript& t,const TestValues& constants) {
@@ -843,6 +878,18 @@ void check_degree(Engine& p,const Transcript& t,const TestValues& constants) {
     });
 }
 } // namespace
+
+std::string Metrics::controller_json() const {
+    std::ostringstream out;
+    out<<"[";
+    for(auto& c:controller) {
+        if(&c!=controller.data()) out<<",";
+        out<<"{\"wait\":"<<c.wait<<",\"base\":"<<c.base<<",\"auxiliary\":"<<c.auxiliary
+           <<",\"backend\":"<<c.backend<<",\"histogram\":"<<c.histogram<<",\"masks\":"<<c.masks
+           <<",\"coefficients\":"<<c.coefficients<<",\"output\":"<<c.output<<"}";
+    }
+    return out.str()+"]";
+}
 
 Metrics describe(const Job& job,size_t k) {
     Layout p(k);
@@ -909,24 +956,34 @@ static Metrics run(const Job& job,Options options,const std::filesystem::path& f
     prover.commit(p,job,nullptr,trees[0]);
     t.roots[0]=trees[0].root();
     m.commit=elapsed();
+    m.controller[0]=p.time; p.time={};
     Lookup lookup(job,statement,t.roots[0]);
     prover.commit(p,job,&lookup,trees[1]);
     t.roots[1]=trees[1].root();
     m.reciprocal=elapsed();
+    m.controller[1]=p.time; p.time={};
     t.challenge=hash<params::hasher>("Ligero/RV/Goldilocks/v2/tests",lookup.seed,t.roots[1]);
     evaluate(p,job,lookup,t,&prover,nullptr);
     m.tests=elapsed();
+    m.controller[2]=p.time; p.time={};
     t.select(p.n);
     std::ofstream disk;
     if(!stream) disk.open(file,std::ios::binary);
     std::ostream& out=stream ? *stream : disk;
     out.exceptions(std::ios::badbit|std::ios::failbit);
-    t.header(out,p,trees);
+    {
+        Timer measure{p.time.output};
+        t.header(out,p,trees);
+    }
     open(p,job,lookup,t,prover,out);
     m.bytes=out.tellp();
-    if(stream) out.flush();
-    else disk.close();
+    {
+        Timer measure{p.time.output};
+        if(stream) out.flush();
+        else disk.close();
+    }
     m.open=elapsed();
+    m.controller[3]=p.time;
     return m;
 }
 Metrics prove(const Job& job,Options opt,const std::filesystem::path& path) {

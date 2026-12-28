@@ -9,6 +9,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from rv_browser import NTT_TILES
+
 CPU = "build/batch/riscv_batch"
 GPU = "build/batch-gpu/riscv_batch"
 ROOT = Path("build/rv-goldilocks-measure")
@@ -218,7 +220,7 @@ def main():
     cli.add_argument("--plan", action="store_true", help="regenerate the public shape search")
     cli.add_argument("--cases", nargs="+", choices=CASES)
     cli.add_argument("--backends", nargs="+", choices=("cpu", "webgpu"), default=["cpu", "webgpu"])
-    cli.add_argument("--ntt", choices=("base", "shared512", "radix4", "radix8"),
+    cli.add_argument("--ntt", choices=NTT_TILES,
                      help="override the native WebGPU NTT")
     cli.add_argument("--range-limb", type=int, choices=(8, 13), default=8)
     cli.add_argument("--label", default="", help="append a label to proof, log and result names")

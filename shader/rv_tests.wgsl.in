@@ -111,14 +111,14 @@ fn invert_stripes(@builtin(global_invocation_id) id : vec3u) {
     values[id.x] = acc;
 }
 
-// After the 512-point NTTs, each requested output follows just one
+// After the local NTTs, each requested output follows just one
 // butterfly per pair of subtransforms at each level. Compact those branches
 // in sample order, alternating between the two existing transform buffers.
 struct OpeningConfig {
     k : u32,
     n : u32,
-    span : u32, // resulting subtransform size (starts at 1024)
-    unused : u32,
+    span : u32, // resulting subtransform size
+    first_span : u32, // twice the prefix size, at least 1024
 }
 @group(0) @binding(7) var<storage, read> partial : array<Gold>;
 @group(0) @binding(8) var<storage, read_write> compact : array<Gold>;
@@ -184,11 +184,12 @@ fn open_columns(@builtin(global_invocation_id) id : vec3u) {
     let sample = i % count;
     let col = columns[sample];
     var result : Gold;
-    if (config.span == 1024u) {
-        // At most 256 branches per 1024 positions fit in the original
-        // K-element message space for each row.
-        let j = (i / count) * 1024u + (col & 511u);
-        result = selected(partial[j], partial[j + 512u], col, 512u);
+    if (config.span == config.first_span) {
+        // At most 256 samples per span of at least 1024 positions fit
+        // in the original K-element message space for each row.
+        let h = config.span / 2u;
+        let j = (i / count) * config.span + (col & (h - 1u));
+        result = selected(partial[j], partial[j + h], col, h);
     } else {
         let j = 2u * (i - sample) + sample;
         result = selected(partial[j], partial[j + count], col, config.span / 2u);

@@ -18,6 +18,11 @@ ASSETS = BASE / "browser"
 NATIVE = BASE / "build/batch/riscv_batch"
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 LIMIT = 2_000_000_000
+NTT_SIZES = (256, 512, 1024, 2048)
+NTT_TILES = {
+    "base": 256, "shared512": 512, "radix4": 512, "radix8": 512,
+    **{f"r{r}-t{t}": t for r in (2, 4, 8, 16) for t in NTT_SIZES},
+}
 
 
 class Monitor:
@@ -71,7 +76,7 @@ def launch(opts, params, guest_args, proof):
     }
     for path in ASSETS.glob("*.js"):
         assets["/" + path.name] = path, "text/javascript"
-    for name in ("rv_ntt256", "rv_ntt512", "rv_sha256", "rv_tests"):
+    for name in ("rv_sha256", "rv_tests", *(f"rv_ntt{t}" for t in NTT_SIZES)):
         assets[f"/shader/{name}.wgsl"] = BASE / f"build/batch-gpu/shader/{name}.wgsl", "text/plain"
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -182,7 +187,7 @@ def main():
     parser.add_argument("--packing", type=int, default=131072)
     parser.add_argument("--limb", type=int, default=8)
     parser.add_argument("--range-limb", type=int, choices=(8, 13), default=8)
-    parser.add_argument("--ntt", choices=("base", "shared512", "radix4", "radix8"),
+    parser.add_argument("--ntt", choices=NTT_TILES,
                         help="default: radix4 with 512-element tiles, base at packing 256")
     parser.add_argument("--label", help="append a label to the fixture, proof and result filenames")
     parser.add_argument("--workers", type=int, default=8)
@@ -190,8 +195,8 @@ def main():
     parser.add_argument("--repeat", action="store_true", help="keep a second run alongside the first")
     opt = parser.parse_args()
     expected_ntt = opt.ntt or ("base" if opt.packing == 256 else "radix4")
-    if expected_ntt != "base" and opt.packing < 512:
-        parser.error("the selected NTT requires --packing of at least 512")
+    if opt.packing < NTT_TILES[expected_ntt]:
+        parser.error(f"the selected NTT requires --packing of at least {NTT_TILES[expected_ntt]}")
     if opt.label is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", opt.label):
         parser.error("--label must contain letters, digits or hyphens and start with a letter or digit")
     WEB.mkdir(parents=True, exist_ok=True)

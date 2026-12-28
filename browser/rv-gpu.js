@@ -25,14 +25,18 @@ async function shader(name) {
 // butterfly distance in its group. DIF visits those distances in descending
 // order, DIT in ascending order. The final partial group uses a smaller radix.
 function nttPlan(k, variant) {
-    check(["base", "shared512", "radix4", "radix8"].includes(variant), "unknown NTT");
-    const tile = variant === "base" ? 256 : 512;
+    const aliases = {base: "r2-t256", shared512: "r2-t512", radix4: "r4-t512", radix8: "r8-t512"};
+    const mode = /^r(2|4|8|16)-t(256|512|1024|2048)$/.exec(aliases[variant] ?? variant);
+    check(mode, "unknown NTT");
+    const maxRadix = Number(mode[1]), tile = Number(mode[2]);
     check(k >= tile, "packing too small for " + variant);
-    const maxRadix = variant === "radix8" ? 8 : variant === "radix4" ? 4 : 2;
+    // Large local transforms use multiple butterflies per lane. Global
+    // kernels always operate on two elements per lane.
+    const threads = Math.min(tile / 2, 256);
     const steps = [], n = 4 * k;
     function global(direction, length, h, radix) {
         const entry = direction + (radix === 2 ? "_pass" : "_radix" + radix);
-        steps.push({entry, h, x: length / tile});
+        steps.push({entry, h, x: length / (2 * threads)});
     }
     for (let span = k; span > tile;) {
         const radix = Math.min(maxRadix, span / tile);
@@ -41,15 +45,16 @@ function nttPlan(k, variant) {
     }
     steps.push({entry: "inverse_local", h: 0, x: k / tile},
                {entry: "forward_local", h: 0, x: n / tile});
-    // Sampled openings always switch to the pruned path at 512 points.
+    // Reach at least 512 points so the first 256 sampled branches fit
+    // in the original K-point scratch buffer.
     if (tile === 256) global("forward", n, 256, 2);
-    const prefix = steps.length;
-    for (let h = 512; h < n;) {
+    const prefix = steps.length, firstSpan = 2 * Math.max(tile, 512);
+    for (let h = firstSpan / 2; h < n;) {
         const radix = Math.min(maxRadix, n / h);
         global("forward", n, h, radix);
         h *= radix;
     }
-    return {tile, steps, prefix};
+    return {tile, threads, steps, prefix, firstSpan};
 }
 
 export async function createGPU(k, factors, heap, variant = k === 256 ? "base" : "radix4") {
@@ -73,7 +78,7 @@ export async function createGPU(k, factors, heap, variant = k === 256 ? "base" :
         check(limits.maxBufferSize >= repetitions * maxEncoded &&
               limits.maxStorageBufferBindingSize >= repetitions * maxEncoded &&
               limits.maxComputeWorkgroupsPerDimension >= groups(maxEncoded / cell, 256), "device limits");
-        const threads = transform.tile / 2;
+        const {threads} = transform;
         check(limits.maxComputeWorkgroupStorageSize >= transform.tile * cell &&
               limits.maxComputeWorkgroupSizeX >= threads &&
               limits.maxComputeInvocationsPerWorkgroup >= threads, "NTT workgroup limits");
@@ -86,12 +91,15 @@ export async function createGPU(k, factors, heap, variant = k === 256 ? "base" :
     }
 }
 
-async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefix}) {
+async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefix, firstSpan}) {
     const n = 4 * k, row = n * cell, digestRow = n * digestBytes;
+    const byStage = () => ({commit: {}, reciprocal: {}, tests: {}, open: {}});
+    let phase = "commit";
     const stats = {
         field: "goldilocks", cellBytes: cell, testRepetitions: repetitions,
         ntt: variant, nttDispatches: steps.length, openingPrefix: prefix,
         timestamps: timers, calls: {}, wallMs: {}, gpuMs: {}, gpuPasses: {}, invalidTimestamps: 0,
+        stageGpuMs: byStage(), stageWallMs: byStage(),
         bytesUploaded: 0, bytesDownloaded: 0, cacheHits: 0, submissions: 0,
         gpuBufferBytes: 0, peakGPUBufferBytes: 0, fallbackScratchBytes: 0,
         maxFrontierBuffers: 0, commitTiles: [], auxiliaryTiles: 0, gatherReadbacks: 0
@@ -101,7 +109,7 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
     gpu.lost.then(info => { if (!closed) failure ||= info.message || "device lost"; });
     function healthy() { check(!failure && !closed, failure || "device closed"); }
     gpu.pushErrorScope("validation");
-    const nttShader = tile === 256 ? "rv_ntt256" : "rv_ntt512";
+    const nttShader = "rv_ntt" + tile;
     const [ntt, sha, rv] = await Promise.all(
         [nttShader, "rv_sha256", "rv_tests"].map(async label => {
             const module = gpu.createShaderModule({label, code: await shader(label)});
@@ -186,7 +194,8 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
         if (!timers) return cmd.beginComputePass({label: key});
         const i = 2 * tags.length;
         check(i + 1 < timerSlots, "too many pending timestamp pairs");
-        tags.push(key);
+        // The timestamp pair may be read back by a later request.
+        tags.push({key, phase});
         return cmd.beginComputePass({label: key, timestampWrites: {
             querySet: queries, beginningOfPassWriteIndex: i, endOfPassWriteIndex: i + 1
         }});
@@ -219,8 +228,11 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
                     for (let j = 0; j < tags.length; ++j) {
                         const delta = times[2*j + 1] - times[2*j];
                         if (delta < 0n) { ++stats.invalidTimestamps; continue; }
-                        add(stats.gpuMs, tags[j], Number(delta) / 1e6);
-                        add(stats.gpuPasses, tags[j], 1);
+                        const {key, phase} = tags[j];
+                        const ms = Number(delta) / 1e6;
+                        add(stats.gpuMs, key, ms);
+                        add(stats.stageGpuMs[phase], key, ms);
+                        add(stats.gpuPasses, key, 1);
                     }
                     tags.length = 0;
                 }
@@ -259,15 +271,15 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
         pass.end();
     }
     const byEntry = new Map(kernels), opening = [], auxBindings = new Map();
-    function uniform(h) {
-        return upload("transform configuration", new Uint32Array([k, n, h, 0]), usage.UNIFORM);
+    function uniform(h, first = 0) {
+        return upload("transform configuration", new Uint32Array([k, n, h, first]), usage.UNIFORM);
     }
     const plan = steps.map(({entry, h, x}) => {
         const kernel = byEntry.get(entry);
         const group = bind(kernel, [[input], [encoded], [roots], [uniform(h)]]);
         return {kernel, group, x};
     });
-    for (let size = 1024; size <= n; size *= 2) opening.push(uniform(size));
+    for (let size = firstSpan; size <= n; size *= 2) opening.push(uniform(size, firstSpan));
     const error = await gpu.popErrorScope();
     check(!error, error?.message);
     queue.submit([]);
@@ -360,6 +372,7 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
         levels.length = spare.length = tiles = 0;
     }
     async function push(raw, isEncoded = false, auxiliary = false) {
+        phase = auxiliary ? "reciprocal" : "commit";
         check(!(isEncoded && auxiliary), "cannot prepare encoded rows");
         check(!aggregate, "cannot push during tests");
         let level = 0;
@@ -408,6 +421,7 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
     }
 
     async function gather(raw, indices, out, auxiliary = false) {
+        phase = "open";
         const count = rows(raw);
         const size = indices.byteLength;
         const prune = indices.length <= 256;
@@ -443,8 +457,8 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
             }
             return;
         }
-        // Route only the sampled columns after the 512-point tile transform.
-        let from = encoded, to = input, items = (bytes / cell) * (n / 1024);
+        // Route only the sampled columns after the full transform prefix.
+        let from = encoded, to = input, items = (bytes / cell) * (n / firstSpan);
         const pass = startPass(cmd, "gather.pruned");
         for (const config of opening) {
             const group = bind(openColumns, [
@@ -501,6 +515,7 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
         cache.length = cacheBytes = 0;
     }
     async function resetTests() {
+        phase = "tests";
         check(!tiles, "unfinished commitment");
         await drain();
         clearCache();
@@ -597,8 +612,10 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
             if (queued && !["test", "push", "invert", "gather", "finishCommit", "finishTests"].includes(key)) await drain();
             await fn(...args);
             healthy();
+            const elapsed = performance.now() - start;
             add(stats.calls, key, 1);
-            add(stats.wallMs, key, performance.now() - start);
+            add(stats.wallMs, key, elapsed);
+            add(stats.stageWallMs[phase], key, elapsed);
             if (heap) stats.heapBytes = heap.byteLength;
         };
     }

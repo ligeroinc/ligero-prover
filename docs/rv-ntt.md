@@ -4,7 +4,7 @@
 
 **Radix-4 was fastest on both backends.** The four proving passes took 261.89 seconds on native Dawn and 307.43 seconds in headless Chrome 159. The native baseline took 356.10 seconds on the final build. Radix-4 saved 94.21 seconds (26.5%) and reached 38,184 instructions/s. The Chrome baseline varied substantially. Use the browser measurements as observations on this machine.
 
-All 14 full proofs and 26 short proofs passed a fresh CPU-only verifier. See the [full results](rv-ntt.csv) and [short kernel comparisons](rv-ntt-preflight.csv). Each row records a separate proof. The [earlier profile](rv-10m-profile.md) describes the lookup layout. Native WebGPU and Chrome default to the fastest measured implementation, `radix4` with 512-element tiles. Packing 256 automatically uses the original kernel. Pass `--ntt base` to reproduce that kernel at any packing size.
+All 14 full proofs and 26 short proofs passed a fresh CPU-only verifier. See the [full results](rv-ntt.csv) and [short kernel comparisons](rv-ntt-preflight.csv). Each row records a separate proof. The [earlier profile](rv-10m-profile.md) describes the lookup layout. At that BN254 revision, native WebGPU and Chrome both defaulted to `radix4` with 512-element tiles. See the [Goldilocks profile](rv-goldilocks-profile.md) for current defaults. Packing 256 automatically uses the original kernel. Pass `--ntt base` to reproduce that kernel at any packing size.
 
 ## What changed
 

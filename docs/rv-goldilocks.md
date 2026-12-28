@@ -2,6 +2,8 @@
 
 The [RV prover and CPU verifier](rv-protocol.md) use the Goldilocks prime 2⁶⁴ − 2³² + 1. Each proof has **two code tests, two linear tests and two quadratic tests**. It also uses two independent LogUp compressions. The edit-distance prover retains BN254. RV proofs from the two fields have different transcript domains and encodings.
 
+See the [Goldilocks NTT sweep and operation profile](rv-goldilocks-profile.md) for newer timings, proof components and the [current backend defaults](rv-protocol.md). The measurements below used the earlier shared radix-4/512 default.
+
 ## 10 million instructions
 
 The benchmark ran the same public vector-sum/XOR loop on an Apple M4 Max using native Dawn on Metal and headless Chrome 159 on Metal. Both used eight CPU workers, K = 131,072, 3,964 slots per block, 13-bit range limbs, 8-bit logic limbs and 512-element radix-4 NTTs. The [packing search](rv-goldilocks-packing-range13.csv) selected this layout for the smallest fixed proof size across the supported 13-bit grid. Tests ran sequentially, first native then Chrome and then in reverse order. Every proof passed a fresh CPU verifier.

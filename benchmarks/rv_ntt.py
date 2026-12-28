@@ -5,6 +5,7 @@ import csv
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shlex
 import shutil
@@ -13,16 +14,34 @@ import subprocess
 import sys
 import time
 
-from rv_browser import Monitor, WEB
+from rv_browser import Monitor, NTT_TILES, WEB
 from rv_sweep import CPU, GPU, LIMIT, counter, fields, run
 
 # The two counts are per encoding dispatch sequence and its pruned prefix.
 MODES = {"base": (22, 12), "shared512": (20, 10), "radix4": (11, 6), "radix8": (9, 5)}
+GRID = [mode for mode in NTT_TILES if "-t" in mode]
+
 BACKENDS = ("native", "chrome")
+# Expected automatic selections for this runner's fixed K = 131072.
+DEFAULTS = {"native": "r8-t2048", "chrome": "radix4"}
 PASSES = ("commit", "reciprocal", "tests", "open")
 PARAMS = ["--block", "3964", "--packing", "131072", "--limb", "8",
           "--workers", "8", "--range-limb", "13"]
 STEPS = 10_000_000
+
+
+def dispatches(mode):
+    if mode in MODES:
+        return MODES[mode]
+    radix, tile = map(int, mode[1:].split("-t"))
+    depth = radix.bit_length() - 1
+
+    def passes(length):
+        stages = length.bit_length() - 1
+        return (stages + depth - 1) // depth
+
+    prefix = passes(131072 // tile) + 2 + (tile == 256)
+    return prefix + passes(524288 // max(512, tile)), prefix
 
 
 def check(ok, msg):
@@ -30,11 +49,13 @@ def check(ok, msg):
         raise RuntimeError(msg)
 
 
-def native(folder, mode, args):
+def native(folder, mode, args, automatic=False):
     tag = folder / ("native-" + mode)
     proof = tag.with_suffix(".rv")
     cmd = ["/usr/bin/time", "-l", GPU, "prove", *args, "--proof", str(proof),
-           "--backend", "webgpu", "--ntt", mode]
+           "--backend", "webgpu"]
+    if not automatic:
+        cmd.extend(["--ntt", mode])
     verify = [CPU, "verify", *args, "--proof", str(proof)]
     with tag.with_suffix(".log").open("w") as out, tag.with_suffix(".time").open("w") as err:
         print(shlex.join(cmd), file=out, flush=True)
@@ -69,12 +90,14 @@ def native(folder, mode, args):
     return stats, proof, dispatch, peaks, wall, elapsed, {}
 
 
-def chrome(folder, mode, args):
+def chrome(folder, mode, args, automatic=False):
     label = folder.name + "-" + mode
     steps = args[5]
     name = f"loop-{steps}-3964-131072-8-8-range13-{label}"
     cmd = [sys.executable, "-B", "benchmarks/rv_browser.py", "--steps", steps,
-           *PARAMS, "--ntt", mode, "--label", label]
+           *PARAMS, "--label", label]
+    if not automatic:
+        cmd.extend(["--ntt", mode])
     with (folder / f"chrome-{mode}.log").open("w") as out:
         print(shlex.join(cmd), file=out, flush=True)
         subprocess.run(cmd, stdout=out, check=True)
@@ -100,15 +123,15 @@ def chrome(folder, mode, args):
             data["browserWall"], data["nativeVerifyWall"], times)
 
 
-def measure(folder, backend, mode, steps, args, shape):
+def measure(folder, backend, mode, steps, args, shape, automatic=False):
     check(shutil.disk_usage(folder).free > int(shape["fixed_bytes"]) + (2 << 30), "disk space")
     print(time.strftime("%T"), "starting", backend, mode, steps, flush=True)
     runner = native if backend == "native" else chrome
     # Record a discrepancy (e.g. machine sleep) separately from the prover clock.
     offset = time.time() - time.monotonic()
-    stats, proof, dispatch, peaks, wall, verify_time, times = runner(folder, mode, args)
+    stats, proof, dispatch, peaks, wall, verify_time, times = runner(folder, mode, args, automatic)
     clock_gap = time.time() - time.monotonic() - offset
-    check(dispatch == MODES[mode], "NTT dispatch count mismatch")
+    check(dispatch == dispatches(mode), "NTT dispatch count mismatch")
     check(all(0 < x < LIMIT for x in peaks), "memory budget exceeded")
     check(int(stats["retired"]) == steps and verify_time > 0, "retirement or verification")
     for k in ("fields", "queries", "triples", "base_rows", "aux_rows"):
@@ -137,14 +160,22 @@ def measure(folder, backend, mode, steps, args, shape):
 
 def main():
     cli = argparse.ArgumentParser()
-    cli.add_argument("--smoke", action="store_true", help="use ten blocks at full packing")
+    work = cli.add_mutually_exclusive_group()
+    work.add_argument("--steps", type=int, default=STEPS)
+    work.add_argument("--smoke", action="store_true", help="use ten blocks at full packing")
     cli.add_argument("--backend", choices=BACKENDS, nargs="+", default=BACKENDS)
-    cli.add_argument("--ntt", choices=MODES, nargs="+", default=list(MODES))
+    modes = cli.add_mutually_exclusive_group()
+    modes.add_argument("--grid", choices=("forward", "reverse"),
+                       help="run all 16 configurations in a fixed shuffled order or its reverse")
+    modes.add_argument("--defaults", action="store_true",
+                       help="omit --ntt and check each backend's automatic selection")
+    modes.add_argument("--ntt", choices=NTT_TILES, nargs="+", default=list(MODES))
     cli.add_argument("--label", default="ntt", help="isolate additional trials")
     opt = cli.parse_args()
     check(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", opt.label), "invalid run label")
-    steps = 39640 if opt.smoke else STEPS
-    folder = Path("build/rv-ntt") / (opt.label + ("-smoke" if opt.smoke else "-10m"))
+    steps = 39640 if opt.smoke else opt.steps
+    suffix = "smoke" if opt.smoke else "10m" if steps == STEPS else str(steps)
+    folder = Path("build/rv-ntt") / f"{opt.label}-{suffix}"
     folder.mkdir(parents=True, exist_ok=True)
     args = ["--elf", str(folder / "loop.elf"), "--io", str(folder / "loop.txt"),
             "--steps", str(steps)]
@@ -155,10 +186,16 @@ def main():
           shape["test_repetitions"] == shape["lookup_repetitions"] == "2", "wrong field or tests")
     check(int(shape["template_bytes"]) <= 256 << 20 and
           int(shape["checkpoint_bytes"]) <= 192 << 20, "oversized job")
+    if opt.grid:
+        opt.ntt = GRID.copy()
+        random.Random(3964).shuffle(opt.ntt)
+        if opt.grid == "reverse":
+            opt.ntt.reverse()
     rows = []
     for backend in opt.backend:
-        for mode in opt.ntt:
-            measure(folder, backend, mode, steps, args, shape)
+        selected = [DEFAULTS[backend]] if opt.defaults else opt.ntt
+        for mode in selected:
+            measure(folder, backend, mode, steps, args, shape, opt.defaults)
             rows.append(json.loads((folder / f"{backend}-{mode}.json").read_text()))
             with (folder / "results.csv").open("w", newline="") as f:
                 writer = csv.DictWriter(f, fieldnames=list(rows[0]), lineterminator="\n")

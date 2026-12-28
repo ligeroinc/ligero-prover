@@ -2,12 +2,20 @@
 #pragma once
 #include <zkp/rv/job.hpp>
 #include <zkp/rv/ntt.hpp>
+#include <array>
 #include <filesystem>
 #include <iosfwd>
 
 namespace ligero::vm::zkp::rv {
 
+// Non-overlapping elapsed time on the submitting thread, in seconds.
+// Background replay and device work can overlap any of these operations.
+struct ControllerTimes {
+    double wait{}, base{}, auxiliary{}, backend{}, histogram{}, masks{}, coefficients{}, output{};
+};
 struct Metrics {
+    std::array<ControllerTimes,4> controller{};
+    std::string controller_json() const;
     uint64_t base_rows{}, aux_rows{}, fields{}, triples{}, queries{}, equations{}, bytes{};
     uint64_t template_bytes{}, window{};
     double commit{}, reciprocal{}, tests{}, open{};

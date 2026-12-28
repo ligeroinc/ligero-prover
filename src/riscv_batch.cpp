@@ -39,8 +39,9 @@ int main(int argc,char** argv) try {
     if(argc<2 || std::string_view(argv[1])=="--help") {
         std::cout<<"riscv_batch fixture|trace|describe|prove|verify --elf guest.elf --io runs.txt "
             "--steps N [--runs 1] [--block 256] [--packing 8192] [--limb 8] [--range-limb 8|13] "
-            "[--workers 8] [--backend cpu|webgpu] [--ntt base|shared512|radix4|radix8] [--proof guest.rv]\n"
-            "WebGPU defaults to radix4 with 512-element tiles (base for packing 256).\n";
+            "[--workers 8] [--backend cpu|webgpu] [--ntt MODE] [--proof guest.rv]\n"
+            "MODE is base, shared512, radix4, radix8 or r{2,4,8,16}-t{256,512,1024,2048}.\n"
+            "Native WebGPU defaults to r8-t2048 at packing >= 2048, radix4 at 512 or 1024, and base at 256.\n";
         return argc<2;
     }
     std::string action=argv[1];
@@ -80,8 +81,8 @@ int main(int argc,char** argv) try {
         throw std::invalid_argument("--ntt requires prove --backend webgpu");
     auto ntt=take("--ntt",default_ntt_name(opt.k));
     opt.ntt=parse_ntt(ntt);
-    if(opt.gpu && opt.ntt!=NttVariant::base && opt.k<512)
-        throw std::invalid_argument("512-element NTT variants require packing >=512");
+    if(opt.gpu && opt.ntt.tile>opt.k)
+        throw std::invalid_argument("NTT tile exceeds packing");
     auto path=take("--proof","guest.rv");
     if(!args.empty() || path==elf || path==io || (backend!="cpu" && !opt.gpu) ||
        (action!="prove" && opt.gpu) || !opt.workers || opt.workers>8)
@@ -122,6 +123,7 @@ int main(int argc,char** argv) try {
                  <<" tests="<<m.tests<<" open="<<m.open<<" bytes="<<m.bytes<<std::flush;
         if(opt.gpu) std::cout<<" ntt="<<ntt<<" ntt_dispatches="<<m.ntt_dispatches
                               <<" opening_prefix="<<m.opening_prefix<<std::flush;
+        if(opt.gpu) std::cout<<" controller="<<m.controller_json();
         if(opt.gpu) std::cerr<<"WebGPU "<<m.adapter<<'\n';
     } else if(action!="verify") throw std::invalid_argument("unknown action");
     auto time=Clock::now();

@@ -62,10 +62,19 @@ See the [profile and exact commands](rv-10m-profile.md), [raw Chrome counters](r
 
 ## NTT fusion comparison — 2026-12-28
 
-The [NTT comparison](rv-ntt.md) covers 256- and 512-element tiles, cooperative radix-4 and radix-8, [14 verified 10M runs](rv-ntt.csv) and [26 shorter proofs](rv-ntt-preflight.csv). The Release suites passed 25/25 CPU and 31/31 hardware tests. End-to-end checks used the same serialized proof format and a fresh CPU verifier. A final pass reverified all 14 full proofs against the same ELF and public inputs. Radix-4 was fastest on both backends. Both backends now default to 512-element radix-4 for K ≥ 512. Packing 256 automatically uses the original kernel, which remains available at any packing via `--ntt base`. One Chrome baseline had a clock gap and was repeated. All measurements are retained in the CSV.
+The [NTT comparison](rv-ntt.md) covers 256- and 512-element tiles, cooperative radix-4 and radix-8, [14 verified 10M runs](rv-ntt.csv) and [26 shorter proofs](rv-ntt-preflight.csv). The Release suites passed 25/25 CPU and 31/31 hardware tests. End-to-end checks used the same serialized proof format and a fresh CPU verifier. A final pass reverified all 14 full proofs against the same ELF and public inputs. Radix-4 was fastest on both backends. The BN254 implementation adopted 512-element radix-4 on both backends for K ≥ 512. Packing 256 automatically uses the original kernel, which remains available at any packing via `--ntt base`. One Chrome baseline had a clock gap and was repeated. All measurements are retained in the CSV.
 
 After the default changed, 25/25 CPU and 32/32 hardware tests passed, including a native CLI regression check. Without `--ntt`, native Dawn and Chrome each used radix-4 for 39,640 instructions at K = 131,072 with 3,964 slots per block and 13-bit range checks. Both reported 11 dispatches per full transform and six before pruning. Both proofs passed fresh CPU verification. Chrome also verified the automatic K = 256 fallback and an explicit `--ntt base` override at K = 512.
 
 ## Goldilocks RV32IM
 
 The [Goldilocks benchmark](rv-goldilocks.md) covers the eight-byte CPU, WebAssembly and WGSL arithmetic, two independent test repetitions and two LogUp compressions. Native and Chrome proofs verified for all four NTT modes. The final suites passed 25/25 CPU and 32/32 hardware tests. The 10M workloads used GPU-side reciprocals and bounded opening readbacks. The [raw records](rv-goldilocks.csv) include two earlier full proofs with single-tile readbacks, four final full proofs and eight short comparisons. The existing BN254 edit-distance checks passed.
+
+The [Goldilocks NTT sweep](rv-goldilocks-profile.md) tested 16 configurations. Native WebGPU adopted `r8-t2048` for K ≥ 2,048. Chrome retained `radix4` for K ≥ 512. Both backends use `radix4` for K = 512 or 1,024 and `base` for K = 256.
+
+After the change, both [10M default checks](rv-goldilocks-defaults.csv) passed fresh CPU verification with no `--ntt` override at K = 131,072. Native used seven full dispatches and four before pruning. Chrome used eleven and six. The four passes took 20.18 s native and 38.35 s in Chrome. Peak measured footprint and RSS stayed below 2 GB. The CPU suite passed 25/25 and the Metal suite passed 32/32, including the native CLI selection and CPU proof equality checks. To repeat these checks, use the [Release builds](rv-goldilocks-profile.md#reproduction) and run the following commands.
+
+```sh
+/usr/bin/caffeinate -i python3 -B benchmarks/rv_ntt.py --defaults --label gold-defaults
+python3 -B benchmarks/rv_ntt_profile.py --summary-only --out docs/rv-goldilocks-defaults build/rv-ntt/gold-defaults-10m
+```

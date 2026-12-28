@@ -208,19 +208,15 @@ void check_cache_bound(GPU& gpu) {
 }
 
 void check_plan(const GPU& gpu, size_t k, NttVariant variant) {
-    // Count binary stages independently of the dispatch builder. Pruned
-    // openings always stop at the 512-point forward stage. The baseline
-    // reaches that size with one extra pass after the 256-point tile.
-    const bool base = variant == NttVariant::base;
-    const size_t tile = base ? 256 : 512;
-    const size_t stages = variant == NttVariant::radix8 ? 3 :
-                          variant == NttVariant::radix4 ? 2 : 1;
-    const auto global = [=](size_t length) {
-        return (std::countr_zero(length / tile) + stages - 1) / stages;
+    // Count binary stages independently of the dispatch builder. The
+    // smallest tile needs one extra pass before pruning can start.
+    const size_t tile = variant.tile, stages = std::countr_zero(variant.radix);
+    const auto global = [=](size_t ratio) {
+        return (std::countr_zero(ratio) + stages - 1) / stages;
     };
-    const size_t locals_and_inverse = 2 + global(k);
-    if (gpu.ntt_dispatches() != locals_and_inverse + global(4 * k) ||
-        gpu.opening_prefix() != locals_and_inverse + size_t(base))
+    const size_t prefix = 2 + global(k / tile) + (tile == 256);
+    const size_t suffix = global(4 * k / std::max<size_t>(tile, 512));
+    if (gpu.ntt_dispatches() != prefix + suffix || gpu.opening_prefix() != prefix)
         throw std::runtime_error("Unexpected WebGPU NTT dispatch plan");
 }
 
@@ -229,6 +225,7 @@ void compare(size_t k, size_t rows, size_t triples, size_t repeats,
     const size_t n = 4 * k;
     GPU gpu(k, variant);
     std::cout << gpu.adapter() << " K=" << k << " rows=" << rows
+              << " radix=" << variant.radix << " tile=" << variant.tile
               << " dispatches=" << gpu.ntt_dispatches() << " prefix=" << gpu.opening_prefix() << '\n';
     check_plan(gpu, k, variant);
     if (k == 256) {
@@ -239,7 +236,7 @@ void compare(size_t k, size_t rows, size_t triples, size_t repeats,
     Codec codec(k);
     if (k == 256) check_commitments(gpu, codec);
     if (k == 1024 && variant == NttVariant::radix4) check_batched_openings(gpu, codec);
-    if (k == 256 || (k == 131072 && variant == NttVariant::radix4))
+    if (k == 256 || (k == 131072 && (variant == NttVariant::radix4 || variant == NttVariant{8, 2048})))
         check_auxiliary(gpu, codec);
     auto raw = elements(rows * k);
     raw.front() = 0;
@@ -349,7 +346,10 @@ int main(int argc, char** argv) {
         }
         if (argc != 1) throw std::invalid_argument("usage: rv_gpu_test [--benchmark K]");
         check_plan(GPU(256), 256, NttVariant::base);
-        check_plan(GPU(131072), 131072, NttVariant::radix4);
+        check_plan(GPU(1024), 1024, NttVariant::radix4);
+        check_plan(GPU(2048), 2048, {8, 2048});
+        check_plan(GPU(131072), 131072, {8, 2048});
+        compare(131072, 3, 1, 2, {8, 2048});
         compare(256, 1, 0, 2);
         compare(1024, 7, 2, 19); // odd row count, crosses the upload window
         compare(32768, 4, 1, 2);
@@ -364,6 +364,22 @@ int main(int argc, char** argv) {
             // radix-8 covers every remainder in both transform directions.
             for (size_t k : {512, 1024, 2048, 4096, 131072})
                 compare(k, 3, 1, 2, variant);
+        }
+        // At K=16384 each tile needs at least one fused radix-16 pass
+        // on the forward path when enabled. Include the shorter remainders.
+        for (auto tile : {256u, 512u, 1024u, 2048u}) {
+            for (auto radix : {2u, 4u, 8u, 16u}) {
+                auto mode = parse_ntt("r" + std::to_string(radix) + "-t" + std::to_string(tile));
+                if (mode != NttVariant{radix, tile}) throw std::runtime_error("Wrong NTT mode");
+                compare(16384, 3, 1, 2, mode);
+            }
+        }
+        for (auto tile : {1024u, 2048u}) {
+            compare(tile, 3, 1, 2, {16, tile});
+            try {
+                GPU invalid(tile / 2, {16, tile});
+                throw std::runtime_error("WebGPU accepted a tile larger than K");
+            } catch (const std::invalid_argument&) {}
         }
         return 0;
     } catch (const std::exception& e) {
