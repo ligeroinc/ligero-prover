@@ -739,7 +739,7 @@ std::optional<instr_ptr> transpile_struct(const wabt::Expr& expr) {
 
 template <typename Iter>
 std::vector<instr_ptr> transpile(Iter begin, Iter end) {
-    static size_t id = 0;
+    static thread_local size_t id = 0;
 
     std::vector<instr_ptr> result;
     std::optional<basic_block> b;

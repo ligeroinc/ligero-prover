@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+// Row-weighted Ligero tests and batched LogUp reciprocals.
+@LIGETRON_WGSL_BIGINT_CONTENT@
+@LIGETRON_WGSL_BN254FR_CONTENT@
+
+var<private> powmod_table : array<bigint, 32>; // unused by these entry points
+
+@group(0) @binding(0) var<storage, read_write> sums : array<bigint>;
+@group(0) @binding(1) var<storage, read> codewords : array<bigint>;
+@group(0) @binding(2) var<storage, read> coeff : array<bigint>;
+@group(0) @binding(3) var<storage, read> weights : array<bigint>;
+
+// Each column has one writer. Successive tile dispatches reduce directly
+// into the three output rows. The host supplies code weights times R,
+// linear weights times R^2, then pairs (q*R^2, q*R) for each XYZ triple.
+fn accumulate(i : u32, grouped : bool) {
+    let n = arrayLength(&sums) / 3u;
+    if (i >= n) { return; }
+    let rows = arrayLength(&codewords) / n;
+    let triples = (arrayLength(&weights) - 2u * rows) / 2u;
+    var code = sums[i];
+    var linear = sums[i + n];
+    var quadratic = sums[i + 2u * n];
+    var outer_sum : bigint;
+    var middle : bigint;
+    for (var r = 0u; r < rows; r++) {
+        let j = r * n + i;
+        let value = codewords[j];
+        code = bn254fr_reduce(bigint_add(code, montgomery_mul(value, weights[r])));
+        let dot = montgomery_mul(value, coeff[j]);
+        if (grouped) {
+            if (r % 3u == 1u) {
+                middle = bn254fr_reduce(bigint_add(middle, dot));
+            } else {
+                outer_sum = bn254fr_reduce(bigint_add(outer_sum, dot));
+            }
+        } else {
+            let term = montgomery_mul(dot, weights[rows + r]);
+            linear = bn254fr_reduce(bigint_add(linear, term));
+        }
+    }
+    if (grouped) {
+        linear = bn254fr_reduce(bigint_add(linear, montgomery_mul(outer_sum, weights[rows])));
+        linear = bn254fr_reduce(bigint_add(linear, montgomery_mul(middle, weights[rows + 1u])));
+    }
+    for (var t = 0u; t < triples; t++) {
+        let j = (rows - 3u * (triples - t)) * n + i;
+        let w = 2u * (rows + t);
+        let xy = montgomery_mul(codewords[j], codewords[j + n]);
+        let a = montgomery_mul(xy, weights[w]);
+        let b = montgomery_mul(codewords[j + 2u * n], weights[w + 1u]);
+        let diff = bn254fr_reduce(bigint_sub(bigint_add(a, BN254_p), b));
+        quadratic = bn254fr_reduce(bigint_add(quadratic, diff));
+    }
+    sums[i] = code;
+    sums[i + n] = linear;
+    sums[i + 2u * n] = quadratic;
+}
+
+@compute @workgroup_size(128)
+fn evaluate(@builtin(global_invocation_id) id : vec3u) {
+    accumulate(id.x, false);
+}
+
+// Base rows share one power. Auxiliary Y rows share a second weight.
+// Scale their two dot products once each, independent of tile height.
+@compute @workgroup_size(128)
+fn evaluate_grouped(@builtin(global_invocation_id) id : vec3u) {
+    accumulate(id.x, true);
+}
+
+@group(0) @binding(4) var<storage, read_write> values : array<bigint>;
+@group(0) @binding(5) var<storage, read_write> prefixes : array<bigint>;
+@group(0) @binding(6) var<storage, read_write> totals : array<bigint>;
+
+// Stride by lane count so adjacent lanes issue contiguous loads. Each
+// lane visits at most 32 entries. Starting at ordinary 1 makes prefix[j]
+// a product of (value/R) factors. Only lane totals cross to the CPU for
+// a single batch inversion, including an incomplete last stripe.
+@compute @workgroup_size(128)
+fn products(@builtin(global_invocation_id) id : vec3u) {
+    let stride = arrayLength(&totals);
+    if (id.x >= stride) { return; }
+    var product = bigint_from_u32(1u);
+    for (var j = id.x; j < arrayLength(&values); j += stride) {
+        prefixes[j] = product;
+        product = montgomery_mul(product, values[j]);
+    }
+    totals[id.x] = product;
+}
+
+// acc is the reciprocal of prefix[j] * values[j]/R. The factor 1/R
+// from the final Montgomery multiplication gives an ordinary reciprocal.
+@compute @workgroup_size(128)
+fn reciprocals(@builtin(global_invocation_id) id : vec3u) {
+    let stride = arrayLength(&totals);
+    if (id.x >= stride) { return; }
+    var acc = totals[id.x];
+    var j = id.x + ((arrayLength(&values) - 1u - id.x) / stride) * stride;
+    loop {
+        let x = values[j];
+        values[j] = montgomery_mul(prefixes[j], acc);
+        if (j < stride) { break; }
+        acc = montgomery_mul(acc, x);
+        j -= stride;
+    }
+}
+
+// After the 512-point NTTs, each requested output follows just one
+// butterfly per pair of subtransforms at each level. Compact those branches
+// in sample order, alternating between the two existing transform buffers.
+struct OpeningConfig {
+    k : u32,
+    n : u32,
+    span : u32, // resulting subtransform size (starts at 1024)
+    unused : u32,
+}
+@group(0) @binding(7) var<storage, read> partial : array<bigint>;
+@group(0) @binding(8) var<storage, read_write> compact : array<bigint>;
+@group(0) @binding(9) var<storage, read> roots : array<bigint>;
+@group(0) @binding(10) var<storage, read> columns : array<u32>;
+@group(0) @binding(11) var<uniform> config : OpeningConfig;
+
+// Same lazy reduction and twiddle ordering as batch_ntt.forward_butterfly.
+// Bit h of the selected column chooses the upper or lower result.
+fn selected(a : bigint, b : bigint, col : u32, h : u32) -> bigint {
+    let j = col & (h - 1u);
+    let root = roots[config.k / 2u + j * (config.n / (2u * h))];
+    let x = bn254fr_reduce_2p(a);
+    let y = montgomery_mul_2p(b, root);
+    if ((col & h) == 0u) { return bigint_add(x, y); }
+    return bigint_sub(bigint_add(x, BN254_2p), y);
+}
+
+@compute @workgroup_size(128)
+fn open_columns(@builtin(global_invocation_id) id : vec3u) {
+    let i = id.x;
+    if (i >= arrayLength(&compact)) { return; }
+    let count = arrayLength(&columns);
+    let sample = i % count;
+    let col = columns[sample];
+    var result : bigint;
+    if (config.span == 1024u) {
+        // At most 256 branches per 1024 positions fit in the original
+        // K-element message space for each row.
+        let j = (i / count) * 1024u + (col & 511u);
+        result = selected(partial[j], partial[j + 512u], col, 512u);
+    } else {
+        let j = 2u * (i - sample) + sample;
+        result = selected(partial[j], partial[j + count], col, config.span / 2u);
+    }
+    if (config.span == config.n) {
+        result = bn254fr_reduce(bn254fr_reduce_2p(result));
+    }
+    compact[i] = result;
+}

@@ -15,6 +15,7 @@ enum ProofType {
   PROOF_TYPE_UNSPECIFIED = 0;
   PROOF_TYPE_CLASSIC = 1;
   PROOF_TYPE_PREPROCESS = 2;
+  PROOF_TYPE_INSTANCE_BATCH = 3;
 }
 
 // Represents a generic cryptographic hash digest.

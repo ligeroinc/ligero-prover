@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+// Batch tests and openings for include/zkp/batch/protocol.hpp.
+
+@LIGETRON_WGSL_BIGINT_CONTENT@
+@LIGETRON_WGSL_BN254FR_CONTENT@
+
+// Required by the shared field header's unused bn254fr_powmod.
+var<private> powmod_table : array<bigint, 32>;
+
+@group(0) @binding(0) var<storage, read_write> dst_rows : array<bigint>;
+@group(0) @binding(1) var<storage, read> src_rows : array<bigint>;
+@group(0) @binding(2) var<storage, read> coefficients : array<bigint>;
+// With R = 2^256 mod p, the weights are code[0..3]*R, linear*R^2,
+// quadratic*R^2 and quadratic*R. All stored rows use ordinary residues.
+@group(0) @binding(3) var<uniform> weights : array<bigint, 7>;
+@group(0) @binding(4) var<storage, read> indices : array<u32>;
+// Larger layouts supply one code weight per witness row (R), one linear
+// weight (R^2), then a pair (R^2, R) for every quadratic triple.
+@group(0) @binding(5) var<storage, read> row_weights : array<bigint>;
+
+fn sum_four(a : bigint, b : bigint, c : bigint, d : bigint) -> bigint {
+    // Four canonical products sum to less than 4p < 2^256.
+    let sum = bigint_add(bigint_add(a, b), bigint_add(c, d));
+    return bn254fr_reduce(bn254fr_reduce_2p(sum));
+}
+
+@compute @workgroup_size(128)
+fn evaluate(@builtin(global_invocation_id) id : vec3<u32>) {
+    let i = id.x;
+    let n = arrayLength(&dst_rows) / 3u;
+    if (i >= n) { return; }
+
+    let v = src_rows[i];
+    let x = src_rows[n + i];
+    let y = src_rows[2u * n + i];
+    let z = src_rows[3u * n + i];
+    dst_rows[i] = sum_four(montgomery_mul(v, weights[0]),
+                           montgomery_mul(x, weights[1]),
+                           montgomery_mul(y, weights[2]),
+                           montgomery_mul(z, weights[3]));
+
+    // The dot product and x*y each carry a factor of R^-1. Scaling by
+    // the corresponding R^2 weight removes it in the second multiply.
+    let dot_product = sum_four(montgomery_mul(v, coefficients[i]),
+                               montgomery_mul(x, coefficients[n + i]),
+                               montgomery_mul(y, coefficients[2u * n + i]),
+                               montgomery_mul(z, coefficients[3u * n + i]));
+    dst_rows[n + i] = montgomery_mul(dot_product, weights[4]);
+    let weighted_xy = montgomery_mul(montgomery_mul(x, y), weights[5]);
+    let weighted_z = montgomery_mul(z, weights[6]);
+    dst_rows[2u * n + i] = bn254fr_reduce(
+        bigint_sub(bigint_add(weighted_xy, BN254_p), weighted_z));
+}
+
+// Bind each instance's exact row and weight ranges, without alignment padding.
+// The witness starts with linear rows, followed by contiguous X, Y, Z triples.
+@compute @workgroup_size(128)
+fn evaluate_rows(@builtin(global_invocation_id) id : vec3<u32>) {
+    let i = id.x;
+    let n = arrayLength(&dst_rows) / 3u;
+    if (i >= n) { return; }
+    let rows = arrayLength(&src_rows) / n;
+    let triples = (arrayLength(&row_weights) - rows - 1u) / 2u;
+    let first_x = rows - 3u * triples;
+
+    var code : bigint;
+    var dot_product : bigint;
+    for (var r = 0u; r < rows; r++) {
+        let j = r * n + i;
+        let v = src_rows[j];
+        code = bn254fr_reduce(bigint_add(code, montgomery_mul(v, row_weights[r])));
+        dot_product = bn254fr_reduce(bigint_add(dot_product, montgomery_mul(v, coefficients[j])));
+    }
+    dst_rows[i] = code;
+    dst_rows[n + i] = montgomery_mul(dot_product, row_weights[rows]);
+
+    var quadratic : bigint;
+    for (var t = 0u; t < triples; t++) {
+        let j = (first_x + 3u * t) * n + i;
+        let w = rows + 1u + 2u * t;
+        let xy = montgomery_mul(src_rows[j], src_rows[j + n]);
+        let weighted_xy = montgomery_mul(xy, row_weights[w]);
+        let weighted_z = montgomery_mul(src_rows[j + 2u * n], row_weights[w + 1u]);
+        let term = bn254fr_reduce(bigint_sub(bigint_add(weighted_xy, BN254_p), weighted_z));
+        quadratic = bn254fr_reduce(bigint_add(quadratic, term));
+    }
+    dst_rows[2u * n + i] = quadratic;
+}
+
+@compute @workgroup_size(128)
+fn add_rows(@builtin(global_invocation_id) id : vec3<u32>) {
+    let i = id.x;
+    if (i >= arrayLength(&dst_rows)) { return; }
+    dst_rows[i] = bn254fr_reduce(bigint_add(dst_rows[i], src_rows[i]));
+}
+
+// Pack the requested columns in row-major order for either the
+// witness rows of an instance or the three mask rows.
+@compute @workgroup_size(128)
+fn gather(@builtin(global_invocation_id) id : vec3<u32>) {
+    let i = id.x;
+    let count = arrayLength(&dst_rows);
+    if (i >= count) { return; }
+    let samples = arrayLength(&indices);
+    let rows = count / samples;
+    let n = arrayLength(&src_rows) / rows;
+    dst_rows[i] = src_rows[(i / samples) * n + indices[i % samples]];
+}

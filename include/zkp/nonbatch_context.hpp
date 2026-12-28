@@ -27,7 +27,9 @@
 #include <host_modules/host_interface.hpp>
 #include <util/mpz_get.hpp>
 #include <util/mpz_vector.hpp>
+#ifndef LIGETRON_CPU_WITNESS
 #include <ligetron/webgpu/buffer_binding.hpp>
+#endif
 
 namespace ligero::vm::zkp {
 
@@ -387,6 +389,7 @@ protected:
     backend_type backend_;
 };
 
+#ifndef LIGETRON_CPU_WITNESS
 // Stage 1 (Merkle Tree)
 /* ------------------------------------------------------------ */
 template <typename Field, typename Executor, typename RandomPolicy, typename Hasher = sha256>
@@ -1387,5 +1390,7 @@ protected:
     webgpu::buffer_binding bind_batch_equal_sub_, bind_batch_equal_fma_;
 };
 
+
+#endif  // LIGETRON_CPU_WITNESS
 
 }  // namespace ligero::vm::zkp

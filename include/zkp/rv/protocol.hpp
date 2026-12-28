@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+#include <zkp/rv/job.hpp>
+#include <filesystem>
+#include <iosfwd>
+
+namespace ligero::vm::zkp::rv {
+
+struct Metrics {
+    uint64_t base_rows{}, aux_rows{}, fields{}, triples{}, queries{}, equations{}, bytes{};
+    uint64_t template_bytes{}, window{};
+    double commit{}, reciprocal{}, tests{}, open{};
+    std::string adapter;
+};
+struct Options {
+    size_t k=1024, workers=8;
+    bool gpu=false;
+};
+Metrics describe(const Job&,size_t k);
+Metrics prove(const Job&,Options,const std::filesystem::path&);
+Metrics prove_to_stream(const Job&,Options,std::ostream&);
+void verify(const Job&,Options,const std::filesystem::path&);
+
+namespace testing {
+// Only used by the conformance tests. The CLI never supplies a padding seed.
+struct Hooks {
+    uint64_t seed{};
+    std::function<void(size_t,size_t,std::span<F>)> change_aux;
+};
+Metrics prove(const Job&,Options,const std::filesystem::path&,const Hooks&);
+}
+} // namespace ligero::vm::zkp::rv

@@ -280,11 +280,11 @@ auto make_timer(Args... args) {
 //     return dummy_timer{};
 // }
 
-void show_timer(int level = std::numeric_limits<int>::max()) {
+inline void show_timer(int level = std::numeric_limits<int>::max()) {
     return threadsafe_timer::instance().print(level);
 }
 
-void clear_timers() {
+inline void clear_timers() {
     return threadsafe_timer::instance().clear_timers();
 }
 

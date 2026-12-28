@@ -6,13 +6,17 @@ set(CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake)
 
 set(CMAKE_CXX_STANDARD 20)
 
-include(FetchContent)
+option(LIGERO_BATCH_ONLY "Build only the experimental native instance-batching targets" OFF)
 
-FetchContent_Declare(
-  json
-  URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
+if(NOT LIGERO_BATCH_ONLY)
+  include(FetchContent)
 
-FetchContent_MakeAvailable(json)
+  FetchContent_Declare(
+    json
+    URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
+
+  FetchContent_MakeAvailable(json)
+endif()
 
 # Use the NEW behavior for CMP0167 (CMake ≥3.29):
 # ensures that try_compile() respects COMPILE_OPTIONS and LINK_OPTIONS.
@@ -58,6 +62,11 @@ if(NOT TARGET protobuf::protoc AND Protobuf_PROTOC_EXECUTABLE)
   add_executable(protobuf::protoc IMPORTED)
   set_target_properties(protobuf::protoc PROPERTIES
     IMPORTED_LOCATION "${Protobuf_PROTOC_EXECUTABLE}")
+endif()
+
+if(LIGERO_BATCH_ONLY)
+  include(InstanceBatch)
+  return()
 endif()
 
 if (NOT "${CMAKE_BUILD_TYPE}" STREQUAL "Web")
@@ -200,19 +209,7 @@ include_directories(SYSTEM ${CMAKE_PREFIX_PATH}/include)
 
 add_library(logging      include/util/log.cpp)
 add_library(bn254        src/bn254.cpp)
-add_library(proof_proto OBJECT)
-target_link_libraries(proof_proto PUBLIC protobuf::libprotobuf)
-target_include_directories(proof_proto PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
-protobuf_generate(
-  APPEND_PATH
-  TARGET proof_proto
-  PROTOS
-    ${CMAKE_CURRENT_SOURCE_DIR}/proto/common.proto
-    ${CMAKE_CURRENT_SOURCE_DIR}/proto/ligero_proof.proto
-  IMPORT_DIRS
-    ${CMAKE_CURRENT_SOURCE_DIR}/proto
-    ${Protobuf_INCLUDE_DIRS}
-  PROTOC_OUT_DIR ${CMAKE_CURRENT_BINARY_DIR})
+include(ProofProto)
 
 file(GLOB_RECURSE WEBGPU_SOURCES CONFIGURE_DEPENDS
     src/webgpu/*.cpp

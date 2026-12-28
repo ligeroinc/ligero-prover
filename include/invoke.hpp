@@ -18,11 +18,13 @@
 
 #include <runtime.hpp>
 #include <host_modules/env.hpp>
+#include <host_modules/wasi_preview1.hpp>
+#ifndef LIGETRON_CPU_WITNESS
 #include <host_modules/bn254fr.hpp>
 #include <host_modules/vbn254fr.hpp>
-#include <host_modules/wasi_preview1.hpp>
 #include <host_modules/uint256.hpp>
 #include <host_modules/ecc.hpp>
+#endif
 #include <util/timer.hpp>
 #include <interpreter.hpp>
 
@@ -48,10 +50,12 @@ void invoke(module_instance& module,
     using Context = std::remove_reference_t<decltype(ctx)>;
     ctx.template add_host_module<wasi_preview1_module<Context>>(&ctx, args, indices);
     ctx.template add_host_module<env_module<Context>>(&ctx);
+#ifndef LIGETRON_CPU_WITNESS
     ctx.template add_host_module<bn254fr_module<Context>>(&ctx);
     ctx.template add_host_module<vbn254fr_module<Context>>(&ctx);
     ctx.template add_host_module<uint256_module<Context>>(&ctx);
     ctx.template add_host_module<ecc_module<Context>>(&ctx);
+#endif
     // ctx.template add_host_module<zkp::rescue_prime_module<Context>>(&ctx);
 
     // if constexpr (requires { Context::support_RAM; }) {
@@ -63,7 +67,10 @@ void invoke(module_instance& module,
     try {
         auto result = interp.run(call{ module.exports["_start"] });
         if (result.is_exit()) {
-            std::cout << "Exit with code " << result.exit_code() << std::endl;
+            if constexpr (requires { ctx.on_exit(result.exit_code()); })
+                ctx.on_exit(result.exit_code());
+            else
+                std::cout << "Exit with code " << result.exit_code() << std::endl;
         }
     }
     catch (const wasm_trap& e) {

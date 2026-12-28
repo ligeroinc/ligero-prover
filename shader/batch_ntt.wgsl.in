@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: Apache-2.0
+// Coset encoding for the CPU batch protocol (include/zkp/batch/encoding.hpp).
+// Each dispatch handles multiple contiguous rows, one row per workgroup Y.
+// Input values and outputs use the ordinary BN254 representation. Only the
+// precomputed factors use the Montgomery representation.
+
+@LIGETRON_WGSL_BIGINT_CONTENT@
+@LIGETRON_WGSL_BN254FR_CONTENT@
+
+// The shared field header also defines bn254fr_powmod, unused in this shader.
+var<private> powmod_table : array<bigint, 32>;
+
+struct Settings {
+    m : u32, // input length (K or 2K)
+    n : u32, // codeword length (4K)
+    h : u32, // distance between butterfly inputs in the global passes
+    unused : u32,
+}
+
+@group(0) @binding(0) var<storage, read_write> src_rows : array<bigint>;
+@group(0) @binding(1) var<storage, read_write> dst_rows : array<bigint>;
+// [omega_M^(-i), i < M/2] [omega_N^i, i < N/2] [7^i/M, i < M]
+@group(0) @binding(2) var<storage, read> factors : array<bigint>;
+@group(0) @binding(3) var<uniform> cfg : Settings;
+
+const threads = 128u;
+const tile_size = 2u * threads;
+var<workgroup> tile : array<bigint, tile_size>;
+
+struct Pair {
+    lo : bigint,
+    hi : bigint,
+}
+
+// DIF interpolation. Inputs and outputs lie in [0,2p). Lazy reduction is
+// safe since both the sum and the biased difference are less than 4p.
+fn inverse_butterfly(x : bigint, y : bigint, j : u32, h : u32) -> Pair {
+    let w = factors[j * (cfg.m / (2u * h))];
+    let sum = bn254fr_reduce_2p(bigint_add(x, y));
+    let diff = bigint_sub(bigint_add(x, BN254_2p), y);
+    return Pair(sum, montgomery_mul_2p(diff, w));
+}
+
+// One global dispatch per h from M/2 down through tile_size.
+@compute @workgroup_size(threads)
+fn inverse_pass(@builtin(global_invocation_id) id : vec3u) {
+    let h = cfg.h;
+    let j = id.x & (h - 1u);
+    let pos = id.y * cfg.m + 2u * id.x - j;
+    let v = inverse_butterfly(src_rows[pos], src_rows[pos + h], j, h);
+    src_rows[pos] = v.lo;
+    src_rows[pos + h] = v.hi;
+}
+
+// Finish interpolation in shared memory. DIF leaves coefficients in bit
+// reversed order. Apply normalization and the coset shift at the true
+// coefficient index, keeping that order for the forward DIT transform.
+@compute @workgroup_size(threads)
+fn inverse_local(@builtin(workgroup_id) group : vec3u,
+                 @builtin(local_invocation_index) i : u32) {
+    let base = group.y * cfg.m + group.x * tile_size;
+    tile[i] = src_rows[base + i];
+    tile[i + threads] = src_rows[base + i + threads];
+    workgroupBarrier();
+
+    for (var h = threads; h > 1u; h >>= 1u) {
+        let j = i & (h - 1u);
+        let k = 2u * i - j;
+        let v = inverse_butterfly(tile[k], tile[k + h], j, h);
+        tile[k] = v.lo;
+        tile[k + h] = v.hi;
+        workgroupBarrier();
+    }
+
+    // h=1 has unit twiddles. Fuse it with the two scale multiplications.
+    let k = 2u * i;
+    let exp0 = reverseBits(group.x * tile_size + k) >> (32u - firstTrailingBit(cfg.m));
+    let scale0 = (cfg.m + cfg.n) / 2u + exp0;
+    let x = tile[k];
+    let y = tile[k + 1u];
+    let sum = bigint_add(x, y);
+    let diff = bigint_sub(bigint_add(x, BN254_2p), y);
+    src_rows[base + k] = montgomery_mul_2p(sum, factors[scale0]);
+    src_rows[base + k + 1u] = montgomery_mul_2p(diff, factors[scale0 + cfg.m / 2u]);
+}
+
+// DIT evaluation. Reduce x once per butterfly to stay in [0,4p).
+fn forward_butterfly(x : bigint, y : bigint, j : u32, h : u32) -> Pair {
+    let w = factors[cfg.m / 2u + j * (cfg.n / (2u * h))];
+    let a = bn254fr_reduce_2p(x);
+    let b = montgomery_mul_2p(y, w);
+    return Pair(bigint_add(a, b), bigint_sub(bigint_add(a, BN254_2p), b));
+}
+
+// In bit-reversed order, zero extension inserts N/M-1 zeros *after each*
+// coefficient. The first log2(N/M) butterflies simply duplicate it, so
+// start with those copies and avoid writing or uploading any padding.
+@compute @workgroup_size(threads)
+fn forward_local(@builtin(workgroup_id) group : vec3u,
+                 @builtin(local_invocation_index) i : u32) {
+    let copies = cfg.n / cfg.m;
+    let src = group.y * cfg.m + group.x * (tile_size / copies);
+    tile[i] = src_rows[src + i / copies];
+    tile[i + threads] = src_rows[src + (i + threads) / copies];
+    workgroupBarrier();
+
+    for (var h = copies; h < tile_size; h <<= 1u) {
+        let j = i & (h - 1u);
+        let k = 2u * i - j;
+        let v = forward_butterfly(tile[k], tile[k + h], j, h);
+        tile[k] = v.lo;
+        tile[k + h] = v.hi;
+        workgroupBarrier();
+    }
+    let dst = group.y * cfg.n + group.x * tile_size;
+    dst_rows[dst + i] = tile[i];
+    dst_rows[dst + i + threads] = tile[i + threads];
+}
+
+// One global dispatch per h from tile_size up through N/2. The final
+// butterfly emits canonical field elements in natural column order.
+@compute @workgroup_size(threads)
+fn forward_pass(@builtin(global_invocation_id) id : vec3u) {
+    let h = cfg.h;
+    let j = id.x & (h - 1u);
+    let pos = id.y * cfg.n + 2u * id.x - j;
+    var v = forward_butterfly(dst_rows[pos], dst_rows[pos + h], j, h);
+    if (h == cfg.n / 2u) {
+        v.lo = bn254fr_reduce(bn254fr_reduce_2p(v.lo));
+        v.hi = bn254fr_reduce(bn254fr_reduce_2p(v.hi));
+    }
+    dst_rows[pos] = v.lo;
+    dst_rows[pos + h] = v.hi;
+}

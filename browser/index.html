@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>RV32IM · WebGPU proof measurement</title>
+<style>body{font:16px/1.5 system-ui;margin:3rem;max-width:70rem}pre{white-space:pre-wrap;font-size:14px}</style>
+<h1>RV32IM WebGPU</h1>
+<pre id="status"></pre>
+<script type="module">
+const token = location.hash.slice(1);
+const headers = {'X-Run':token};
+async function report(data) {
+    const log = document.getElementById('status');
+    log.textContent = (log.textContent + JSON.stringify(data) + '\n').slice(-8000);
+    await fetch('/event', {method:'POST',headers,body:JSON.stringify(data)});
+}
+addEventListener("error", e => report({error:e.message}));
+addEventListener("unhandledrejection", e => report({error:String(e.reason)}));
+const config = await (await fetch('/config', {headers})).json();
+if (!crossOriginIsolated || !navigator.gpu) throw Error("WebGPU or isolated context unavailable");
+const adapter = await navigator.gpu.requestAdapter({powerPreference:"high-performance"});
+if (!adapter) throw Error("No WebGPU adapter");
+const info = adapter.info;
+const device = [info.vendor,info.architecture,info.device,info.description].join(' ');
+if (info.isFallbackAdapter || /swiftshader|llvmpipe|software/i.test(device))
+    throw Error('Software adapter: '+device);
+const env = {agent:navigator.userAgent, adapter:device, isolated:crossOriginIsolated,
+             threads:navigator.hardwareConcurrency};
+await report({ready:env});
+if (config.probe) {
+    await report({final:true,...env});
+} else {
+    const worker = new Worker('/prover.js',{type:'module'});
+    worker.onerror = e => report({error:e.message+' '+e.filename+':'+e.lineno});
+    worker.onmessage = e => report(e.data.final?{...e.data,...env}:e.data);
+    worker.postMessage({token, config});
+}
+</script>

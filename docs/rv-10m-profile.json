@@ -1,0 +1,1025 @@
+[
+  {
+    "range_limb": 8,
+    "repeat": false,
+    "native_csv": "docs/rv-results-device.csv",
+    "layout": {
+      "retired": 10000000,
+      "block": 3444,
+      "blocks": 2904,
+      "packing": 131072,
+      "limb": 8,
+      "range_limb": 8,
+      "slots": 10001376,
+      "padding": 1376,
+      "slot": {
+        "wires": 76,
+        "base_products": 30,
+        "base_fields": 166,
+        "queries": 38,
+        "aux_fields": 114,
+        "fields": 280
+      },
+      "block_overhead": {
+        "wires": 5,
+        "base_products": 2,
+        "base_fields": 11,
+        "queries": 2,
+        "aux_fields": 6,
+        "fields": 17
+      },
+      "endpoints": {
+        "wires": 1127,
+        "base_products": 0,
+        "base_fields": 1127,
+        "queries": 578,
+        "aux_fields": 1734,
+        "fields": 2861
+      },
+      "padding_fields": 385280,
+      "padding_queries": 52288,
+      "multiplicity_fields": 65877,
+      "gap_bits": 26,
+      "gap_ranges_per_slot": 16,
+      "other_ranges_per_slot": 9,
+      "table_lookups_per_slot": 30,
+      "ports": {
+        "rs1": 9999998,
+        "rs2": 4999996,
+        "rd": 7499996,
+        "ram": 2499998
+      },
+      "history_events": {
+        "enabled": 49999976,
+        "disabled_retired": 30000024,
+        "disabled_padding": 11008,
+        "disabled_total": 30011032
+      },
+      "by_tag": {
+        "2": {
+          "per_slot": 4,
+          "per_block": 13776,
+          "endpoints": 0,
+          "entries": 4,
+          "queries": 40005504,
+          "enabled": 40005504
+        },
+        "6": {
+          "per_slot": 1,
+          "per_block": 3444,
+          "endpoints": 0,
+          "entries": 64,
+          "queries": 10001376,
+          "enabled": 10001376
+        },
+        "8": {
+          "per_slot": 20,
+          "per_block": 68880,
+          "endpoints": 0,
+          "entries": 256,
+          "queries": 200027520,
+          "enabled": 200027520
+        },
+        "40": {
+          "per_slot": 4,
+          "per_block": 13776,
+          "endpoints": 0,
+          "entries": 65536,
+          "queries": 40005504,
+          "enabled": 40005504
+        },
+        "100": {
+          "per_slot": 1,
+          "per_block": 3444,
+          "endpoints": 0,
+          "entries": 17,
+          "queries": 10001376,
+          "enabled": 10001376
+        },
+        "101": {
+          "per_slot": 8,
+          "per_block": 27552,
+          "endpoints": 576,
+          "entries": 0,
+          "queries": 80011584,
+          "enabled": 50000552
+        },
+        "102": {
+          "per_slot": 0,
+          "per_block": 2,
+          "endpoints": 2,
+          "entries": 0,
+          "queries": 5810,
+          "enabled": 5810
+        }
+      },
+      "queries": 380058674,
+      "enabled_queries": 350047642,
+      "fields": 2800503386,
+      "triples": 680105762,
+      "equations": 1680270628,
+      "fields_per_retired": 280.0503386,
+      "queries_per_retired": 38.0058674,
+      "enabled_queries_per_retired": 35.0047642,
+      "base_rows": 14525,
+      "aux_rows": 8715,
+      "message_fields_excluding_masks": 3045720064,
+      "random_tail_fields": 4461504,
+      "unused_fields": 240755174,
+      "mask_input_fields": 655360,
+      "encoded_fields_per_full_pass": 12184453120
+    },
+    "browser": {
+      "final": true,
+      "metrics": {
+        "retired": 10000000,
+        "queries": 380058674,
+        "fields": 2800503386,
+        "triples": 680105762,
+        "base_rows": 14525,
+        "aux_rows": 8715,
+        "bytes": 193246992,
+        "window": 3,
+        "preprocess": 0.02537,
+        "emulate": 0.07105,
+        "commit": 87.52892,
+        "reciprocal": 71.781645,
+        "tests": 187.35185,
+        "open": 104.49923,
+        "prove": 451.258985
+      },
+      "gpu": {
+        "name": "apple / metal-3",
+        "timestamps": true,
+        "calls": {
+          "push": 8716,
+          "finishCommit": 2,
+          "invert": 8715,
+          "resetTests": 1,
+          "test": 8715,
+          "nextFamily": 2,
+          "finishTests": 1,
+          "gather": 8715
+        },
+        "wallMs": {
+          "push": 82969.60501194,
+          "finishCommit": 35.610000133514404,
+          "invert.stripes": 7210.369960784912,
+          "invert": 152696.84001541138,
+          "resetTests": 0.08999967575073242,
+          "test": 101762.0050163269,
+          "nextFamily": 43.16499996185303,
+          "finishTests": 16.460000038146973,
+          "gather": 81339.85499238968
+        },
+        "gpuMs": {
+          "commit.ntt": 120727.40454400089,
+          "commit.sha256": 3440.115711999957,
+          "pair.sha256": 3406.430207999707,
+          "invert.products": 3063.349247999756,
+          "invert.reciprocals": 6224.019455999075,
+          "tests.coeffNtt": 81.330176,
+          "tests.ntt": 122837.86035200457,
+          "tests.dot": 33480.31078399996,
+          "gather.ntt": 59133.46047999901,
+          "gather.pruned": 7136.477183999711
+        },
+        "gpuPasses": {
+          "commit.ntt": 8715,
+          "commit.sha256": 8716,
+          "pair.sha256": 8714,
+          "invert.products": 8715,
+          "invert.reciprocals": 8715,
+          "tests.coeffNtt": 6,
+          "tests.ntt": 8715,
+          "tests.dot": 8715,
+          "gather.ntt": 8715,
+          "gather.pruned": 8715
+        },
+        "invalidTimestamps": 0,
+        "bytesUploaded": 330143077472,
+        "bytesDownloaded": 37852515296,
+        "cacheHits": 8709,
+        "submissions": 55211,
+        "gpuBufferBytes": 0,
+        "peakGPUBufferBytes": 317196160,
+        "fallbackScratchBytes": 0,
+        "maxFrontierBuffers": 12,
+        "commitTiles": [
+          5811,
+          2905
+        ],
+        "initMs": 19.93000030517578,
+        "heapBytes": 738197504,
+        "outputMs": 260.8049988746643
+      },
+      "workerSeconds": 451.2721350002289,
+      "agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+      "adapter": "apple metal-3  ",
+      "isolated": true,
+      "threads": 16,
+      "steps": 10000000,
+      "block": 3444,
+      "k": 131072,
+      "limb": 8,
+      "workers": 8,
+      "maxBytes": 193351760,
+      "probe": false,
+      "peakFootprint": 1619439232,
+      "peakRSS": 1503674368,
+      "baseline": [
+        608657592,
+        611794944
+      ],
+      "samples": 8924,
+      "browserWall": 451.65014266688377,
+      "verified": true,
+      "nativeVerifyWall": 1.4342601667158306
+    },
+    "four_pass_seconds": {
+      "native": 405.5810772,
+      "chrome": 451.161645
+    },
+    "chrome_timestamp_seconds": {
+      "commit_ntt": 120.72740454400089,
+      "tests_ntt": 122.91919052800458,
+      "opening_ntt": 66.26993766399872,
+      "test_products": 33.480310783999954,
+      "sha256": 6.846545919999664,
+      "inversion": 9.287368703998832
+    },
+    "chrome_inverse_readback_bytes": 37625861088
+  },
+  {
+    "range_limb": 13,
+    "repeat": false,
+    "native_csv": "docs/rv-results-range13.csv",
+    "layout": {
+      "retired": 10000000,
+      "block": 3964,
+      "blocks": 2523,
+      "packing": 131072,
+      "limb": 8,
+      "range_limb": 13,
+      "slots": 10001172,
+      "padding": 1172,
+      "slot": {
+        "wires": 66,
+        "base_products": 30,
+        "base_fields": 156,
+        "queries": 28,
+        "aux_fields": 84,
+        "fields": 240
+      },
+      "block_overhead": {
+        "wires": 5,
+        "base_products": 2,
+        "base_fields": 11,
+        "queries": 2,
+        "aux_fields": 6,
+        "fields": 17
+      },
+      "endpoints": {
+        "wires": 1127,
+        "base_products": 0,
+        "base_fields": 1127,
+        "queries": 578,
+        "aux_fields": 1734,
+        "fields": 2861
+      },
+      "padding_fields": 281280,
+      "padding_queries": 32816,
+      "multiplicity_fields": 74081,
+      "gap_bits": 26,
+      "gap_ranges_per_slot": 8,
+      "other_ranges_per_slot": 7,
+      "table_lookups_per_slot": 20,
+      "ports": {
+        "rs1": 9999998,
+        "rs2": 4999996,
+        "rd": 7499996,
+        "ram": 2499998
+      },
+      "history_events": {
+        "enabled": 49999976,
+        "disabled_retired": 30000024,
+        "disabled_padding": 9376,
+        "disabled_total": 30009400
+      },
+      "by_tag": {
+        "4": {
+          "per_slot": 1,
+          "per_block": 3964,
+          "endpoints": 0,
+          "entries": 16,
+          "queries": 10001172,
+          "enabled": 10001172
+        },
+        "6": {
+          "per_slot": 1,
+          "per_block": 3964,
+          "endpoints": 0,
+          "entries": 64,
+          "queries": 10001172,
+          "enabled": 10001172
+        },
+        "8": {
+          "per_slot": 1,
+          "per_block": 3964,
+          "endpoints": 0,
+          "entries": 256,
+          "queries": 10001172,
+          "enabled": 10001172
+        },
+        "13": {
+          "per_slot": 12,
+          "per_block": 47568,
+          "endpoints": 0,
+          "entries": 8192,
+          "queries": 120014064,
+          "enabled": 120014064
+        },
+        "40": {
+          "per_slot": 4,
+          "per_block": 15856,
+          "endpoints": 0,
+          "entries": 65536,
+          "queries": 40004688,
+          "enabled": 40004688
+        },
+        "100": {
+          "per_slot": 1,
+          "per_block": 3964,
+          "endpoints": 0,
+          "entries": 17,
+          "queries": 10001172,
+          "enabled": 10001172
+        },
+        "101": {
+          "per_slot": 8,
+          "per_block": 31712,
+          "endpoints": 576,
+          "entries": 0,
+          "queries": 80009952,
+          "enabled": 50000552
+        },
+        "102": {
+          "per_slot": 0,
+          "per_block": 2,
+          "endpoints": 2,
+          "entries": 0,
+          "queries": 5048,
+          "enabled": 5048
+        }
+      },
+      "queries": 280038440,
+      "enabled_queries": 250029040,
+      "fields": 2400401113,
+      "triples": 580078646,
+      "equations": 1480207963,
+      "fields_per_retired": 240.0401113,
+      "queries_per_retired": 28.003844,
+      "enabled_queries_per_retired": 25.002904,
+      "base_rows": 12620,
+      "aux_rows": 7572,
+      "message_fields_excluding_masks": 2646212608,
+      "random_tail_fields": 3876288,
+      "unused_fields": 241935207,
+      "mask_input_fields": 655360,
+      "encoded_fields_per_full_pass": 10586423296
+    },
+    "browser": {
+      "final": true,
+      "metrics": {
+        "retired": 10000000,
+        "queries": 280038440,
+        "fields": 2400401113,
+        "triples": 580078646,
+        "base_rows": 12620,
+        "aux_rows": 7572,
+        "bytes": 174522512,
+        "window": 3,
+        "preprocess": 0.02851,
+        "emulate": 0.07142,
+        "commit": 98.103915,
+        "reciprocal": 136.135585,
+        "tests": 213.72508,
+        "open": 191.969925,
+        "prove": 640.036465
+      },
+      "gpu": {
+        "name": "apple / metal-3",
+        "timestamps": true,
+        "calls": {
+          "push": 7573,
+          "finishCommit": 2,
+          "invert": 7572,
+          "resetTests": 1,
+          "test": 7572,
+          "nextFamily": 2,
+          "finishTests": 1,
+          "gather": 7572
+        },
+        "wallMs": {
+          "push": 64287.89504003525,
+          "finishCommit": 46.43000030517578,
+          "invert.stripes": 28691.844967842102,
+          "invert": 160564.7750096321,
+          "resetTests": 0.40000009536743164,
+          "test": 86654.06002855301,
+          "nextFamily": 48.08999967575073,
+          "finishTests": 41.42999982833862,
+          "gather": 107863.34999752045
+        },
+        "gpuMs": {
+          "commit.ntt": 105270.87001600189,
+          "commit.sha256": 2975.137791999982,
+          "pair.sha256": 2968.584191999766,
+          "invert.products": 2894.8561919998133,
+          "invert.reciprocals": 5669.38828799931,
+          "tests.coeffNtt": 90.70182400000002,
+          "tests.ntt": 103834.97625600199,
+          "tests.dot": 28111.470592000154,
+          "gather.ntt": 52177.40390399793,
+          "gather.pruned": 6126.632959999782
+        },
+        "gpuPasses": {
+          "commit.ntt": 7572,
+          "commit.sha256": 7573,
+          "pair.sha256": 7571,
+          "invert.products": 7572,
+          "invert.reciprocals": 7572,
+          "tests.coeffNtt": 6,
+          "tests.ntt": 7572,
+          "tests.dot": 7572,
+          "gather.ntt": 7572,
+          "gather.pruned": 7572
+        },
+        "invalidTimestamps": 0,
+        "bytesUploaded": 281887290560,
+        "bytesDownloaded": 27931838912,
+        "cacheHits": 7566,
+        "submissions": 47972,
+        "gpuBufferBytes": 0,
+        "peakGPUBufferBytes": 317196160,
+        "fallbackScratchBytes": 0,
+        "maxFrontierBuffers": 12,
+        "commitTiles": [
+          5049,
+          2524
+        ],
+        "initMs": 46.65999984741211,
+        "heapBytes": 738197504,
+        "outputMs": 701.6250014305115
+      },
+      "workerSeconds": 640.0633600001336,
+      "agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+      "adapter": "apple metal-3  ",
+      "isolated": true,
+      "threads": 16,
+      "steps": 10000000,
+      "block": 3964,
+      "k": 131072,
+      "limb": 8,
+      "workers": 8,
+      "rangeLimb": 13,
+      "maxBytes": 174624848,
+      "probe": false,
+      "peakFootprint": 1525476776,
+      "peakRSS": 1373224960,
+      "baseline": [
+        601399168,
+        606060544
+      ],
+      "samples": 12455,
+      "browserWall": 640.9903942500241,
+      "verified": true,
+      "nativeVerifyWall": 1.4444760410115123
+    },
+    "four_pass_seconds": {
+      "native": 353.4225408,
+      "chrome": 639.934505
+    },
+    "chrome_timestamp_seconds": {
+      "commit_ntt": 105.2708700160019,
+      "tests_ntt": 103.92567808000199,
+      "opening_ntt": 58.304036863997716,
+      "test_products": 28.111470592000153,
+      "sha256": 5.9437219839997475,
+      "inversion": 8.564244479999122
+    },
+    "chrome_inverse_readback_bytes": 27723911616
+  },
+  {
+    "range_limb": 13,
+    "repeat": true,
+    "native_csv": "docs/rv-results-range13.csv",
+    "layout": {
+      "retired": 10000000,
+      "block": 3964,
+      "blocks": 2523,
+      "packing": 131072,
+      "limb": 8,
+      "range_limb": 13,
+      "slots": 10001172,
+      "padding": 1172,
+      "slot": {
+        "wires": 66,
+        "base_products": 30,
+        "base_fields": 156,
+        "queries": 28,
+        "aux_fields": 84,
+        "fields": 240
+      },
+      "block_overhead": {
+        "wires": 5,
+        "base_products": 2,
+        "base_fields": 11,
+        "queries": 2,
+        "aux_fields": 6,
+        "fields": 17
+      },
+      "endpoints": {
+        "wires": 1127,
+        "base_products": 0,
+        "base_fields": 1127,
+        "queries": 578,
+        "aux_fields": 1734,
+        "fields": 2861
+      },
+      "padding_fields": 281280,
+      "padding_queries": 32816,
+      "multiplicity_fields": 74081,
+      "gap_bits": 26,
+      "gap_ranges_per_slot": 8,
+      "other_ranges_per_slot": 7,
+      "table_lookups_per_slot": 20,
+      "ports": {
+        "rs1": 9999998,
+        "rs2": 4999996,
+        "rd": 7499996,
+        "ram": 2499998
+      },
+      "history_events": {
+        "enabled": 49999976,
+        "disabled_retired": 30000024,
+        "disabled_padding": 9376,
+        "disabled_total": 30009400
+      },
+      "by_tag": {
+        "4": {
+          "per_slot": 1,
+          "per_block": 3964,
+          "endpoints": 0,
+          "entries": 16,
+          "queries": 10001172,
+          "enabled": 10001172
+        },
+        "6": {
+          "per_slot": 1,
+          "per_block": 3964,
+          "endpoints": 0,
+          "entries": 64,
+          "queries": 10001172,
+          "enabled": 10001172
+        },
+        "8": {
+          "per_slot": 1,
+          "per_block": 3964,
+          "endpoints": 0,
+          "entries": 256,
+          "queries": 10001172,
+          "enabled": 10001172
+        },
+        "13": {
+          "per_slot": 12,
+          "per_block": 47568,
+          "endpoints": 0,
+          "entries": 8192,
+          "queries": 120014064,
+          "enabled": 120014064
+        },
+        "40": {
+          "per_slot": 4,
+          "per_block": 15856,
+          "endpoints": 0,
+          "entries": 65536,
+          "queries": 40004688,
+          "enabled": 40004688
+        },
+        "100": {
+          "per_slot": 1,
+          "per_block": 3964,
+          "endpoints": 0,
+          "entries": 17,
+          "queries": 10001172,
+          "enabled": 10001172
+        },
+        "101": {
+          "per_slot": 8,
+          "per_block": 31712,
+          "endpoints": 576,
+          "entries": 0,
+          "queries": 80009952,
+          "enabled": 50000552
+        },
+        "102": {
+          "per_slot": 0,
+          "per_block": 2,
+          "endpoints": 2,
+          "entries": 0,
+          "queries": 5048,
+          "enabled": 5048
+        }
+      },
+      "queries": 280038440,
+      "enabled_queries": 250029040,
+      "fields": 2400401113,
+      "triples": 580078646,
+      "equations": 1480207963,
+      "fields_per_retired": 240.0401113,
+      "queries_per_retired": 28.003844,
+      "enabled_queries_per_retired": 25.002904,
+      "base_rows": 12620,
+      "aux_rows": 7572,
+      "message_fields_excluding_masks": 2646212608,
+      "random_tail_fields": 3876288,
+      "unused_fields": 241935207,
+      "mask_input_fields": 655360,
+      "encoded_fields_per_full_pass": 10586423296
+    },
+    "browser": {
+      "final": true,
+      "metrics": {
+        "retired": 10000000,
+        "queries": 280038440,
+        "fields": 2400401113,
+        "triples": 580078646,
+        "base_rows": 12620,
+        "aux_rows": 7572,
+        "bytes": 174520848,
+        "window": 3,
+        "preprocess": 0.028435,
+        "emulate": 0.071635,
+        "commit": 75.034455,
+        "reciprocal": 58.8536,
+        "tests": 157.7493,
+        "open": 87.79107,
+        "prove": 379.529515
+      },
+      "gpu": {
+        "name": "apple / metal-3",
+        "timestamps": true,
+        "calls": {
+          "push": 7573,
+          "finishCommit": 2,
+          "invert": 7572,
+          "resetTests": 1,
+          "test": 7572,
+          "nextFamily": 2,
+          "finishTests": 1,
+          "gather": 7572
+        },
+        "wallMs": {
+          "push": 70971.95498561859,
+          "finishCommit": 36.290000438690186,
+          "invert.stripes": 5153.420024394989,
+          "invert": 125574.96002006531,
+          "resetTests": 0.09000015258789062,
+          "test": 86216.1550207138,
+          "nextFamily": 43.09499979019165,
+          "finishTests": 16.230000019073486,
+          "gather": 69720.36500787735
+        },
+        "gpuMs": {
+          "commit.ntt": 103181.64787200627,
+          "commit.sha256": 2934.374399999978,
+          "pair.sha256": 2952.9866239997614,
+          "invert.products": 2641.494015999921,
+          "invert.reciprocals": 5415.370751999258,
+          "tests.coeffNtt": 76.74265600000001,
+          "tests.ntt": 104345.43615999524,
+          "tests.dot": 28389.015552000652,
+          "gather.ntt": 50646.351871999774,
+          "gather.pruned": 6113.787903999814
+        },
+        "gpuPasses": {
+          "commit.ntt": 7572,
+          "commit.sha256": 7573,
+          "pair.sha256": 7571,
+          "invert.products": 7572,
+          "invert.reciprocals": 7572,
+          "tests.coeffNtt": 6,
+          "tests.ntt": 7572,
+          "tests.dot": 7572,
+          "gather.ntt": 7572,
+          "gather.pruned": 7572
+        },
+        "invalidTimestamps": 0,
+        "bytesUploaded": 281887290560,
+        "bytesDownloaded": 27931838912,
+        "cacheHits": 7566,
+        "submissions": 47972,
+        "gpuBufferBytes": 0,
+        "peakGPUBufferBytes": 317196160,
+        "fallbackScratchBytes": 0,
+        "maxFrontierBuffers": 12,
+        "commitTiles": [
+          5049,
+          2524
+        ],
+        "initMs": 20.049999713897705,
+        "heapBytes": 738197504,
+        "outputMs": 238.27499723434448
+      },
+      "workerSeconds": 379.5479400000572,
+      "agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+      "adapter": "apple metal-3  ",
+      "isolated": true,
+      "threads": 16,
+      "steps": 10000000,
+      "block": 3964,
+      "k": 131072,
+      "limb": 8,
+      "workers": 8,
+      "rangeLimb": 13,
+      "maxBytes": 174624848,
+      "probe": false,
+      "peakFootprint": 1380089864,
+      "peakRSS": 1413038080,
+      "baseline": [
+        590716824,
+        585629696
+      ],
+      "samples": 7423,
+      "browserWall": 380.0009874580428,
+      "verified": true,
+      "nativeVerifyWall": 1.3341696662828326
+    },
+    "four_pass_seconds": {
+      "native": 353.4225408,
+      "chrome": 379.428425
+    },
+    "chrome_timestamp_seconds": {
+      "commit_ntt": 103.18164787200627,
+      "tests_ntt": 104.42217881599524,
+      "opening_ntt": 56.76013977599959,
+      "test_products": 28.38901555200065,
+      "sha256": 5.887361023999739,
+      "inversion": 8.05686476799918
+    },
+    "chrome_inverse_readback_bytes": 27723911616
+  },
+  {
+    "range_limb": 8,
+    "repeat": true,
+    "native_csv": "docs/rv-results-device.csv",
+    "layout": {
+      "retired": 10000000,
+      "block": 3444,
+      "blocks": 2904,
+      "packing": 131072,
+      "limb": 8,
+      "range_limb": 8,
+      "slots": 10001376,
+      "padding": 1376,
+      "slot": {
+        "wires": 76,
+        "base_products": 30,
+        "base_fields": 166,
+        "queries": 38,
+        "aux_fields": 114,
+        "fields": 280
+      },
+      "block_overhead": {
+        "wires": 5,
+        "base_products": 2,
+        "base_fields": 11,
+        "queries": 2,
+        "aux_fields": 6,
+        "fields": 17
+      },
+      "endpoints": {
+        "wires": 1127,
+        "base_products": 0,
+        "base_fields": 1127,
+        "queries": 578,
+        "aux_fields": 1734,
+        "fields": 2861
+      },
+      "padding_fields": 385280,
+      "padding_queries": 52288,
+      "multiplicity_fields": 65877,
+      "gap_bits": 26,
+      "gap_ranges_per_slot": 16,
+      "other_ranges_per_slot": 9,
+      "table_lookups_per_slot": 30,
+      "ports": {
+        "rs1": 9999998,
+        "rs2": 4999996,
+        "rd": 7499996,
+        "ram": 2499998
+      },
+      "history_events": {
+        "enabled": 49999976,
+        "disabled_retired": 30000024,
+        "disabled_padding": 11008,
+        "disabled_total": 30011032
+      },
+      "by_tag": {
+        "2": {
+          "per_slot": 4,
+          "per_block": 13776,
+          "endpoints": 0,
+          "entries": 4,
+          "queries": 40005504,
+          "enabled": 40005504
+        },
+        "6": {
+          "per_slot": 1,
+          "per_block": 3444,
+          "endpoints": 0,
+          "entries": 64,
+          "queries": 10001376,
+          "enabled": 10001376
+        },
+        "8": {
+          "per_slot": 20,
+          "per_block": 68880,
+          "endpoints": 0,
+          "entries": 256,
+          "queries": 200027520,
+          "enabled": 200027520
+        },
+        "40": {
+          "per_slot": 4,
+          "per_block": 13776,
+          "endpoints": 0,
+          "entries": 65536,
+          "queries": 40005504,
+          "enabled": 40005504
+        },
+        "100": {
+          "per_slot": 1,
+          "per_block": 3444,
+          "endpoints": 0,
+          "entries": 17,
+          "queries": 10001376,
+          "enabled": 10001376
+        },
+        "101": {
+          "per_slot": 8,
+          "per_block": 27552,
+          "endpoints": 576,
+          "entries": 0,
+          "queries": 80011584,
+          "enabled": 50000552
+        },
+        "102": {
+          "per_slot": 0,
+          "per_block": 2,
+          "endpoints": 2,
+          "entries": 0,
+          "queries": 5810,
+          "enabled": 5810
+        }
+      },
+      "queries": 380058674,
+      "enabled_queries": 350047642,
+      "fields": 2800503386,
+      "triples": 680105762,
+      "equations": 1680270628,
+      "fields_per_retired": 280.0503386,
+      "queries_per_retired": 38.0058674,
+      "enabled_queries_per_retired": 35.0047642,
+      "base_rows": 14525,
+      "aux_rows": 8715,
+      "message_fields_excluding_masks": 3045720064,
+      "random_tail_fields": 4461504,
+      "unused_fields": 240755174,
+      "mask_input_fields": 655360,
+      "encoded_fields_per_full_pass": 12184453120
+    },
+    "browser": {
+      "final": true,
+      "metrics": {
+        "retired": 10000000,
+        "queries": 380058674,
+        "fields": 2800503386,
+        "triples": 680105762,
+        "base_rows": 14525,
+        "aux_rows": 8715,
+        "bytes": 193246800,
+        "window": 3,
+        "preprocess": 0.02668,
+        "emulate": 0.07186,
+        "commit": 86.40658,
+        "reciprocal": 70.0529,
+        "tests": 181.54767,
+        "open": 102.74962,
+        "prove": 440.856325
+      },
+      "gpu": {
+        "name": "apple / metal-3",
+        "timestamps": true,
+        "calls": {
+          "push": 8716,
+          "finishCommit": 2,
+          "invert": 8715,
+          "resetTests": 1,
+          "test": 8715,
+          "nextFamily": 2,
+          "finishTests": 1,
+          "gather": 8715
+        },
+        "wallMs": {
+          "push": 81904.56500720978,
+          "finishCommit": 36.32000017166138,
+          "invert.stripes": 7077.794993877411,
+          "invert": 148681.8949661255,
+          "resetTests": 0.10500001907348633,
+          "test": 98240.63497304916,
+          "nextFamily": 42.30000019073486,
+          "finishTests": 16.144999980926514,
+          "gather": 80055.2300286293
+        },
+        "gpuMs": {
+          "commit.ntt": 119011.86867200537,
+          "commit.sha256": 3397.6483839999482,
+          "pair.sha256": 3412.3284479996905,
+          "invert.products": 3031.2366079998365,
+          "invert.reciprocals": 6145.835007999206,
+          "tests.coeffNtt": 80.93696,
+          "tests.ntt": 118863.56070400264,
+          "tests.dot": 32163.23379199893,
+          "gather.ntt": 58270.22028800045,
+          "gather.pruned": 7007.895551999689
+        },
+        "gpuPasses": {
+          "commit.ntt": 8715,
+          "commit.sha256": 8716,
+          "pair.sha256": 8714,
+          "invert.products": 8715,
+          "invert.reciprocals": 8715,
+          "tests.coeffNtt": 6,
+          "tests.ntt": 8715,
+          "tests.dot": 8715,
+          "gather.ntt": 8715,
+          "gather.pruned": 8715
+        },
+        "invalidTimestamps": 0,
+        "bytesUploaded": 330143077472,
+        "bytesDownloaded": 37852515296,
+        "cacheHits": 8709,
+        "submissions": 55211,
+        "gpuBufferBytes": 0,
+        "peakGPUBufferBytes": 317196160,
+        "fallbackScratchBytes": 0,
+        "maxFrontierBuffers": 12,
+        "commitTiles": [
+          5811,
+          2905
+        ],
+        "initMs": 20.65999984741211,
+        "heapBytes": 738197504,
+        "outputMs": 256.67499923706055
+      },
+      "workerSeconds": 440.8736849999428,
+      "agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36",
+      "adapter": "apple metal-3  ",
+      "isolated": true,
+      "threads": 16,
+      "steps": 10000000,
+      "block": 3444,
+      "k": 131072,
+      "limb": 8,
+      "workers": 8,
+      "rangeLimb": 8,
+      "maxBytes": 193351760,
+      "probe": false,
+      "peakFootprint": 1605791192,
+      "peakRSS": 1481818112,
+      "baseline": [
+        550311024,
+        413286400
+      ],
+      "samples": 8626,
+      "browserWall": 441.3553100419231,
+      "verified": true,
+      "nativeVerifyWall": 1.4384249588474631
+    },
+    "four_pass_seconds": {
+      "native": 405.5810772,
+      "chrome": 440.75677
+    },
+    "chrome_timestamp_seconds": {
+      "commit_ntt": 119.01186867200536,
+      "tests_ntt": 118.94449766400264,
+      "opening_ntt": 65.27811584000014,
+      "test_products": 32.16323379199893,
+      "sha256": 6.809976831999638,
+      "inversion": 9.177071615999042
+    },
+    "chrome_inverse_readback_bytes": 37625861088
+  }
+]

@@ -31,6 +31,8 @@ message ProofMetadata {
   uint32 codeword_size = 7;
   uint32 sample_size = 8;
   uint32 security_level = 9;
+  // Used only for PROOF_TYPE_INSTANCE_BATCH.
+  uint32 instance_count = 10;
 }
 
 // The payload for a standard Ligero zero-knowledge proof execution.

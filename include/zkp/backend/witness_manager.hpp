@@ -494,9 +494,18 @@ struct witness_manager {
         return *this;
     }
 
+    size_t linear_count() const { return linear_counter_; }
+    size_t quadratic_count() const { return quadratic_counter_; }
+
     void finalize() {
         process_reset_linear_row();
         process_reset_quadratic_rows();
+
+        // In a batch, the protocol adds one set of masks after all instances.
+        if constexpr (requires { requires RandomPolicy::batch_instance; }) {
+            assert(witness_pool_.in_use_size() == 0);
+            return;
+        }
 
         /// Add masks to the witness matrix
         process_masks();

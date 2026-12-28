@@ -17,6 +17,7 @@
 #pragma once
 
 #include <bit>
+#include <stdexcept>
 // #include <relation.hpp>
 #include <unordered_map>
 #include <unordered_set>
@@ -97,6 +98,15 @@ struct merkle_tree {
         std::vector<size_t> known_index_;
         std::unordered_map<size_t, digest_type> nodes_;
     };
+
+    // Import a complete tree computed by a device in root-first heap order.
+    static merkle_tree from_nodes(std::vector<digest_type> nodes) {
+        if (nodes.empty() || !std::has_single_bit(nodes.size() + 1))
+            throw std::invalid_argument("Invalid complete Merkle tree size");
+        merkle_tree result;
+        result.nodes_ = std::move(nodes);
+        return result;
+    }
 
     explicit merkle_tree() : nodes_() { }
     explicit merkle_tree(size_t n) : nodes_(std::bit_ceil(n) * 2 - 1) { }
