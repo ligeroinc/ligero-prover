@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// Coset encoding for the CPU batch protocol (include/zkp/batch/encoding.hpp).
-// Each dispatch handles multiple contiguous rows, one row per workgroup Y.
-// Input values and outputs use the ordinary BN254 representation. Only the
-// precomputed factors use the Montgomery representation.
-
-@LIGETRON_WGSL_BIGINT_CONTENT@
-@LIGETRON_WGSL_BN254FR_CONTENT@
-
-// The shared field header also defines bn254fr_powmod, unused in this shader.
-var<private> powmod_table : array<bigint, 32>;
+// Shared DIF/DIT encoder. One row per workgroup Y. The field-specific
+// butterflies define the intermediate ranges and precomputed factor format.
+@NTT_FIELD@
 
 struct Settings {
     m : u32, // input length (K or 2K)
@@ -19,7 +12,7 @@ struct Settings {
 
 @group(0) @binding(0) var<storage, read_write> src_rows : array<bigint>;
 @group(0) @binding(1) var<storage, read_write> dst_rows : array<bigint>;
-// [omega_M^(-i), i < M/2] [omega_N^i, i < N/2] [7^i/M, i < M]
+// [omega_M^(-i), i < M/2] [omega_N^i, i < N/2] [7^i/M, i < M in field-specific order]
 @group(0) @binding(2) var<storage, read> factors : array<bigint>;
 @group(0) @binding(3) var<uniform> cfg : Settings;
 
@@ -32,14 +25,7 @@ struct Pair {
     hi : bigint,
 }
 
-// DIF interpolation. Inputs and outputs lie in [0,2p). Lazy reduction is
-// safe since both the sum and the biased difference are less than 4p.
-fn inverse_butterfly(x : bigint, y : bigint, j : u32, h : u32) -> Pair {
-    let w = factors[j * (cfg.m / (2u * h))];
-    let sum = bn254fr_reduce_2p(bigint_add(x, y));
-    let diff = bigint_sub(bigint_add(x, BN254_2p), y);
-    return Pair(sum, montgomery_mul_2p(diff, w));
-}
+@NTT_BUTTERFLIES@
 
 // One global dispatch per h from M/2 down through tile_size.
 @compute @workgroup_size(threads)
@@ -74,22 +60,9 @@ fn inverse_local(@builtin(workgroup_id) group : vec3u,
 
     // h=1 has unit twiddles. Fuse it with the two scale multiplications.
     let k = 2u * i;
-    let exp0 = reverseBits(group.x * tile_size + k) >> (32u - firstTrailingBit(cfg.m));
-    let scale0 = (cfg.m + cfg.n) / 2u + exp0;
-    let x = tile[k];
-    let y = tile[k + 1u];
-    let sum = bigint_add(x, y);
-    let diff = bigint_sub(bigint_add(x, BN254_2p), y);
-    src_rows[base + k] = montgomery_mul_2p(sum, factors[scale0]);
-    src_rows[base + k + 1u] = montgomery_mul_2p(diff, factors[scale0 + cfg.m / 2u]);
-}
-
-// DIT evaluation. Reduce x once per butterfly to stay in [0,4p).
-fn forward_butterfly(x : bigint, y : bigint, j : u32, h : u32) -> Pair {
-    let w = factors[cfg.m / 2u + j * (cfg.n / (2u * h))];
-    let a = bn254fr_reduce_2p(x);
-    let b = montgomery_mul_2p(y, w);
-    return Pair(bigint_add(a, b), bigint_sub(bigint_add(a, BN254_2p), b));
+    let v = inverse_last(tile[k], tile[k + 1u], group.x * tile_size + k);
+    src_rows[base + k] = v.lo;
+    src_rows[base + k + 1u] = v.hi;
 }
 
 // In bit-reversed order, zero extension inserts N/M-1 zeros *after each*
@@ -126,8 +99,8 @@ fn forward_pass(@builtin(global_invocation_id) id : vec3u) {
     let pos = id.y * cfg.n + 2u * id.x - j;
     var v = forward_butterfly(dst_rows[pos], dst_rows[pos + h], j, h);
     if (h == cfg.n / 2u) {
-        v.lo = bn254fr_reduce(bn254fr_reduce_2p(v.lo));
-        v.hi = bn254fr_reduce(bn254fr_reduce_2p(v.hi));
+        v.lo = ntt_finish(v.lo);
+        v.hi = ntt_finish(v.hi);
     }
     dst_rows[pos] = v.lo;
     dst_rows[pos + h] = v.hi;

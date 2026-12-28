@@ -73,24 +73,19 @@ void team_encode(const Codec& codec, std::span<const F> raw, std::span<F> encode
             inverse(row.first(chunk), codec.inv_2k_);
             const F* shift = codec.shift_k_.data() + (i % k);
             for (size_t j = chunk; j-- > 0;) {
-                const F x = mont_lazy(shift[j], row[j]);
+                const F x = shift[j] * row[j];
                 std::fill_n(row.data() + 4 * j, 4, x);
             }
-            forward_lazy(row, codec.fwd_n_, 4);
+            forward(row, codec.fwd_n_, 4);
         });
         sync.arrive_and_wait();
-        // Expanded chunks are contiguous. Normalize each pair as soon as
-        // its last layer is computed. The runner joins the final layer.
+        // Expanded chunks are contiguous. The runner joins the final layer.
         for (size_t half = 4 * chunk; half < 4 * k; half *= 2) {
             jobs(2 * chunks, [&](size_t i) {
                 const size_t first = i & (half - 1);
                 F* left = encoded.data() + 2 * i - first;
                 F* right = left + half;
                 forward_range(left, right, codec.fwd_n_.data(), 2 * k / half, first, chunk);
-                if (half == 2 * k) {
-                    normalize({left, chunk});
-                    normalize({right, chunk});
-                }
             });
             if (half < 2 * k) sync.arrive_and_wait();
         }

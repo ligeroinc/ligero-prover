@@ -13,12 +13,6 @@ function notify(state, text) {
     Atomics.store(mail,0,state);
     Atomics.notify(mail,0);
 }
-function invertTotals(stripe) {
-    mail[1]=stripe.byteOffset;
-    mail[2]=stripe.byteLength/32;
-    notify(2);
-    if (Atomics.wait(mail,0,2,30000)==="timed-out") throw Error("inverse timeout");
-}
 async function post(endpoint, body) {
     const res=await fetch(endpoint,{method:"POST",headers:{"X-Run":token},body});
     if(!res.ok) throw Error("sink status "+res.status);
@@ -30,18 +24,18 @@ onmessage = async ({data}) => {
         return;
     }
     try {
-        const [a,na,b,nb,c,nc]=data.args;
+        const [a,na,b,nb,c,nc,auxiliary]=data.args;
         const x=heap.subarray(a,a+na), y=heap.subarray(b,b+nb), z=heap.subarray(c,c+nc);
         switch(data.op) {
             case 0: gpu=await createGPU(config.k,x,heap,config.ntt); break;
-            case 1: await gpu.push(x,false); break;
+            case 1: await gpu.push(x,false,!!auxiliary); break;
             case 2: await gpu.finishCommit(x); break;
-            case 3: await gpu.push(x,true); break;
-            case 4: await gpu.invert(x,invertTotals); break;
+            case 3: await gpu.push(x,true,!!auxiliary); break;
+            case 4: await gpu.invert(x); break;
             case 5: await gpu.resetTests(); break;
-            case 6: await gpu.test(x,y,z); break;
+            case 6: case 12: await gpu.test(x,y,z,data.op===12,!!auxiliary); break;
             case 7: await gpu.finishTests(x); break;
-            case 8: await gpu.gather(x,new Uint32Array(heap.buffer,b,nb/4),z); break;
+            case 8: await gpu.gather(x,new Uint32Array(heap.buffer,b,nb/4),z,!!auxiliary); break;
             case 9: {
                 const t=performance.now();
                 await post("/proof",new Uint8Array(x));

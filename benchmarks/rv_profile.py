@@ -20,7 +20,7 @@ def check(condition, message):
 
 
 def profile(width, repeat=False):
-    source = DATA.with_name("rv-results-device.csv") if width == 8 else results_path(DATA, width)
+    source = results_path(DATA, width)
     with source.open() as f:
         rows = [r for r in csv.DictReader(f) if r["case"] == "10m" and r["backend"] == "webgpu"]
     native = rows[-1]
@@ -38,7 +38,8 @@ def profile(width, repeat=False):
           result["k"] == int(native["packing"]) == 131072 and
           result["limb"] == int(native["limb"]) == 8, "configuration")
     stats = result["gpu"]
-    check(stats.get("ntt", "base") == "base", "historical profile requires --ntt base")
+    check(stats["field"] == "goldilocks" and stats["testRepetitions"] == 2, "expected Goldilocks")
+    check(stats["ntt"] == "radix4", "profile requires radix4")
     check(stats["timestamps"] and stats["invalidTimestamps"] == 0, "incomplete timestamps")
     check(stats["name"] == "apple / metal-3", "expected measured Metal backend")
     for peak in (result["peakFootprint"], result["peakRSS"], int(native["footprint"]), int(native["rss"])):
@@ -55,8 +56,12 @@ def profile(width, repeat=False):
     check(cost["retired"] == STEPS and cost["padding"] == int(native["padding"]), "retired count")
     check(sum(t["enabled"] for t in cost["by_tag"].values()) == cost["enabled_queries"], "events")
     check(sum(t["queries"] for t in cost["by_tag"].values()) == cost["queries"], "queries")
-    for key in ("test", "gather", "invert"):
-        check(stats["calls"][key] == 3 * (cost["blocks"] + 1), key)
+    # For these layouts both base and auxiliary rows each fit one tile.
+    # Include one extra tile for the shared histogram, plus the endpoints.
+    for key in ("test", "gather"):
+        check(stats["calls"][key] == 2 * (cost["blocks"] + 1) + 1, key)
+    check(stats["auxiliaryTiles"] == 3 * (cost["blocks"] + 1), "on-device reciprocals")
+    check(not stats["calls"].get("invert"), "unexpected reciprocal readback")
     times = stats["gpuMs"]
     groups = {
         "commit_ntt": ("commit.ntt",),
@@ -64,22 +69,15 @@ def profile(width, repeat=False):
         "opening_ntt": ("gather.ntt", "gather.pruned"),
         "test_products": ("tests.dot",),
         "sha256": ("commit.sha256", "pair.sha256"),
-        "inversion": ("invert.products", "invert.reciprocals"),
+        "inversion": ("aux.prepare",),
     }
     check(sorted(t for names in groups.values() for t in names) == sorted(times), "timestamp keys")
     seconds = {key: sum(times[t] for t in names)/1000 for key, names in groups.items()}
     four_pass = {name: sum(float(row[k]) for k in PASSES)
                  for name, row in [("native", native), ("chrome", metrics)]}
-    # Three replays of the per-block and endpoint reciprocals. Each stripe
-    # of at most 32 field elements also returns its product to the CPU.
-    stripes = (cost["endpoints"]["queries"] + 31)//32
-    block_queries = cost["slot"]["queries"]*block + cost["block_overhead"]["queries"]
-    stripes += ((block_queries+31)//32)*cost["blocks"]
-    inverse_readback = 3 * (cost["queries"] + stripes) * 32
-    check(inverse_readback <= stats["bytesDownloaded"], "inverse traffic")
     return dict(range_limb=width, repeat=repeat, native_csv=str(source), layout=cost, browser=result,
                 four_pass_seconds=four_pass, chrome_timestamp_seconds=seconds,
-                chrome_inverse_readback_bytes=inverse_readback)
+                chrome_inverse_readback_bytes=0)
 
 
 def control():
@@ -92,7 +90,7 @@ def control():
         tag = f"loop-{steps}-{block}-131072-8-8" + ("" if width == 8 else "-range13")
         cmd = [sys.executable, "-B", "benchmarks/rv_browser.py", "--steps", str(steps),
                "--block", str(block), "--range-limb", str(width), "--packing", "131072",
-               "--limb", "8", "--workers", "8", "--ntt", "base"]
+               "--limb", "8", "--workers", "8", "--ntt", "radix4"]
         with (WEB / (label+".log")).open("w") as log:
             subprocess.run(cmd, stdout=log, check=True)
         data = json.loads((WEB / (tag+".json")).read_text())
@@ -104,12 +102,12 @@ def control():
                    fields=metrics["fields"], queries=metrics["queries"],
                    prove_s=metrics["prove"], passes_s=round(sum(metrics[k] for k in PASSES), 6),
                    gpu_s=round(sum(gpu["gpuMs"].values())/1000, 6),
-                   stripe_s=round(gpu["wallMs"]["invert.stripes"]/1000, 6),
+                   aux_s=round(gpu["gpuMs"]["aux.prepare"]/1000, 6),
                    footprint=data["peakFootprint"], rss=data["peakRSS"], verified=data["verified"])
         runs.append(row)
         print(row, flush=True)
         (WEB / (label+".json")).write_text(json.dumps(data, indent=2)+"\n")
-    with Path("docs/rv-chrome-control.csv").open("w", newline="") as f:
+    with Path("docs/rv-goldilocks-chrome-control.csv").open("w", newline="") as f:
         writer = csv.DictWriter(f, list(runs[0]), lineterminator="\n")
         writer.writeheader()
         writer.writerows(runs)
@@ -127,4 +125,4 @@ if __name__ == "__main__":
         report.extend([profile(13, True), profile(8, True)])
     for r in report:
         print(r["range_limb"], r["four_pass_seconds"], r["chrome_timestamp_seconds"])
-    Path("docs/rv-10m-profile.json").write_text(json.dumps(report, indent=2)+"\n")
+    Path("docs/rv-goldilocks-profile.json").write_text(json.dumps(report, indent=2)+"\n")

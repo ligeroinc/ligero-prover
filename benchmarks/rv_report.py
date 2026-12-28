@@ -69,8 +69,7 @@ def main():
     report = [
         "# RV32IM CPU and WebGPU benchmarks",
         "",
-        "The [10M WebGPU follow-up](rv-10m-profile.md) breaks down the circuit, compares native "
-        "Dawn with Chrome, and measures the updated prover. The original benchmark results below are preserved.",
+        "The [Goldilocks measurements](rv-goldilocks.md) compare native Dawn and Chrome.",
         "",
         "One serialized proof per workload and backend. All twelve proofs passed a separate "
         "CPU-only verifier. Each prover used eight CPU workers. The independent batches "
@@ -126,9 +125,9 @@ def main():
         "## Selected layouts",
         "",
         "Both backends used the same public shape. The counts include endpoint "
-        "records and any inactive slots. Lookups count auxiliary triples including "
-        "signed history events. Products include those triples. Linear counts "
-        "include both tuple-binding equations per lookup and public bindings.",
+        "records and any inactive slots. Lookups count logical queries including "
+        "signed history events. Products include two triples per query. Linear counts "
+        "include two tuple-binding equations per auxiliary triple and public bindings.",
         "",
         "| Workload | Padding | Slots/block | K | Logic bits | Base rows | Aux rows | Lookups | Products | Linear equations |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -140,7 +139,7 @@ def main():
         report.append(f'| {display(case)} | ' + " | ".join(f"{int(r[k]):,}" for k in keys) + " |")
     report += [
         "",
-        "The [packing search](rv-packing.csv) minimizes the fixed header, test vectors "
+        "The [packing search](rv-goldilocks-packing.csv) minimizes the fixed header, test vectors "
         "and sampled fields. It considers 4- and 8-bit lookup limbs, every block length "
         "from 1 to 4,096 and every power of two from 256 to 131,072. This maximum K "
         "keeps a complete set of three encoded rows within a 64 MiB dispatch. "
@@ -153,13 +152,13 @@ def main():
         "layouts for these even-length guests. A nondividing block adds the extra "
         "bound check to the shared shape. Each winner and the initial 8-bit grid "
         "are cross-checked against the actual compiled shape. Each proof uses one "
-        "histogram, one set of aggregate masks and two roots for the entire batch.",
+        "histogram, six aggregate masks and two roots for the entire batch.",
         "",
         "## Method and reproduction",
         "",
         "Apple M4 Max, macOS 27.0.1 (26A434), Apple Clang 21.0.0, arm64, C++20 "
         "Release with -O3 and NDEBUG, native Dawn 2dbf4a96 on Metal. "
-        "The [raw CSV](rv-results.csv) includes all timings in seconds, field and "
+        "The [raw CSV](rv-goldilocks-results.csv) includes all timings in seconds, field and "
         "constraint counts, replay window, checkpoint and template sizes, preflight "
         "disk availability, and the exact prove and verify commands. Both CPU "
         "and GPU commands were run sequentially using fresh randomness. Wall time "
@@ -183,8 +182,8 @@ def main():
         "",
         "~~~sh",
         "python3 -B benchmarks/rv_sweep.py --plan",
-        "python3 -B benchmarks/rv_sweep.py --ntt base --cases 100k x100 x200 x500",
-        "python3 -B benchmarks/rv_sweep.py --ntt base --cases 1m 10m",
+        "python3 -B benchmarks/rv_sweep.py --ntt radix4 --cases 100k x100 x200 x500",
+        "python3 -B benchmarks/rv_sweep.py --ntt radix4 --cases 1m 10m",
         "python3 -B benchmarks/rv_report.py",
         "~~~",
         "",
@@ -193,7 +192,7 @@ def main():
         "measurements do not establish security, privacy or a memory bound for "
         "unmeasured programs, configurations or driver versions.",
     ]
-    Path("docs/rv-benchmarks.md").write_text("\n".join(report)+"\n")
+    Path("docs/rv-goldilocks-sweep.md").write_text("\n".join(report)+"\n")
 
 
 if __name__ == "__main__":

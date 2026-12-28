@@ -95,7 +95,8 @@ int main(int argc,char** argv) try {
     std::cout<<std::setprecision(9)<<"action="<<action<<" runs="<<runs.size()<<" steps="<<steps
              <<" slots="<<job.families[0].count*block<<" block="<<block<<" limb="<<limb;
     if(range_limb!=8) std::cout<<" range_limb="<<range_limb;
-    std::cout<<" packing="<<opt.k<<" workers="<<opt.workers<<" backend="<<backend
+    std::cout<<" field=goldilocks test_repetitions="<<test_repetitions<<" lookup_repetitions="<<lookup_repetitions
+             <<" packing="<<opt.k<<" workers="<<opt.workers<<" backend="<<backend
              <<" preprocess="<<pre<<" checkpoint_bytes="<<trace.checkpoint_bytes()
              <<" template_bytes="<<m.template_bytes<<" queries="<<m.queries
              <<" fields="<<m.fields<<" triples="<<m.triples<<" equations="<<m.equations

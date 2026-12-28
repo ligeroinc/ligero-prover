@@ -27,10 +27,7 @@ void test(const Codec& codec, size_t rows, size_t workers, bool bench = false) {
     auto run = runner(workers);
     std::mt19937_64 rng(817);
     std::vector<F> raw(rows * k), expected(rows * n), actual(rows * n, 1);
-    for (auto& x : raw) {
-        for (auto& limb : x.limb) limb = rng();
-        x.limb[3] >>= 3;
-    }
+    for (auto& x : raw) x = F(rng());
     if (!raw.empty()) {
         raw.front() = 0;
         raw.back() = -F(1);

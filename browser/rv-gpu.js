@@ -2,15 +2,15 @@
 // Chrome WebGPU worker backend for RV32IM. Views refer to the caller's Wasm
 // memory. The caller serializes requests and keeps raw coefficients immutable
 // through nextFamily() or finishTests(). There is no encoded-witness cache.
-// At K=131072, 10M steps use 5,811 base tiles including the final mask tile.
-// Thirteen buffers support chunks of 8,192 tiles, reusing a buffer on carry.
-// The 208 MiB frontier and 48+128 MiB aggregate/coefficient set never
-// coexist. The 340 MiB cap counts explicit device buffers, excluding driver
-// overhead, browser staging and Wasm memory.
-const cell = 32, MiB = 1 << 20, maxRaw = 16 * MiB, maxEncoded = 4 * maxRaw;
+// Thirteen 32-byte-digest buffers support chunks of 8,192 tiles. At
+// K=131072 the 208 MiB commitment frontier and 24+128 MiB aggregate /
+// coefficient set never coexist. The 340 MiB explicit device buffer cap
+// excludes driver overhead, browser staging and Wasm memory.
+const cell = 8, digestBytes = 32, repetitions = 2, testRows = repetitions * 3;
+const MiB = 1 << 20, maxRaw = 16 * MiB, maxEncoded = 4 * maxRaw;
 const cacheLimit = 128 * MiB, uploadWindow = 24 * MiB, timerSlots = 64;
 const maxLevels = 13;
-const groups = n => Math.ceil(n / 128);
+const groups = (n, threads = 128) => Math.ceil(n / threads);
 const check = (ok, msg) => { if (!ok) throw new Error("WebGPU: " + msg); };
 const add = (obj, key, delta) => { obj[key] = (obj[key] || 0) + delta; };
 const asBytes = data => new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
@@ -70,8 +70,9 @@ export async function createGPU(k, factors, heap, variant = k === 256 ? "base" :
     const gpu = await adapter.requestDevice({requiredFeatures: timers ? ["timestamp-query"] : []});
     try {
         const limits = gpu.limits;
-        check(limits.maxBufferSize >= maxEncoded && limits.maxStorageBufferBindingSize >= maxEncoded &&
-              limits.maxComputeWorkgroupsPerDimension >= groups(maxEncoded / cell), "device limits");
+        check(limits.maxBufferSize >= repetitions * maxEncoded &&
+              limits.maxStorageBufferBindingSize >= repetitions * maxEncoded &&
+              limits.maxComputeWorkgroupsPerDimension >= groups(maxEncoded / cell, 256), "device limits");
         const threads = transform.tile / 2;
         check(limits.maxComputeWorkgroupStorageSize >= transform.tile * cell &&
               limits.maxComputeWorkgroupSizeX >= threads &&
@@ -86,22 +87,23 @@ export async function createGPU(k, factors, heap, variant = k === 256 ? "base" :
 }
 
 async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefix}) {
-    const n = 4 * k, row = n * cell;
+    const n = 4 * k, row = n * cell, digestRow = n * digestBytes;
     const stats = {
+        field: "goldilocks", cellBytes: cell, testRepetitions: repetitions,
         ntt: variant, nttDispatches: steps.length, openingPrefix: prefix,
         timestamps: timers, calls: {}, wallMs: {}, gpuMs: {}, gpuPasses: {}, invalidTimestamps: 0,
         bytesUploaded: 0, bytesDownloaded: 0, cacheHits: 0, submissions: 0,
         gpuBufferBytes: 0, peakGPUBufferBytes: 0, fallbackScratchBytes: 0,
-        maxFrontierBuffers: 0, commitTiles: []
+        maxFrontierBuffers: 0, commitTiles: [], auxiliaryTiles: 0, gatherReadbacks: 0
     };
     let failure = "", closed = false;
     gpu.addEventListener("uncapturederror", event => { failure ||= event.error.message; });
     gpu.lost.then(info => { if (!closed) failure ||= info.message || "device lost"; });
     function healthy() { check(!failure && !closed, failure || "device closed"); }
     gpu.pushErrorScope("validation");
-    const nttShader = tile === 256 ? "batch_ntt" : "rv_ntt512";
-    const [ntt, sha, rv, sampling] = await Promise.all(
-        [nttShader, "batch_sha256", "rv_tests", "batch_tests"].map(async label => {
+    const nttShader = tile === 256 ? "rv_ntt256" : "rv_ntt512";
+    const [ntt, sha, rv] = await Promise.all(
+        [nttShader, "rv_sha256", "rv_tests"].map(async label => {
             const module = gpu.createShaderModule({label, code: await shader(label)});
             const diagnostics = await module.getCompilationInfo();
             const errors = diagnostics.messages.filter(m => m.type === "error");
@@ -118,11 +120,12 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
     });
     const entries = new Set(steps.map(step => step.entry));
     const [kernels, hashWitness, hashPair,
-           openColumns, evaluate, products, reciprocals, gatherAll] = await Promise.all([
+           openColumns, evaluate, grouped, invertStripes, prepareAux, gatherAll] = await Promise.all([
         Promise.all(Array.from(entries, async entry => [entry, await pipeline(ntt, entry)])),
-        pipeline(sha, "hash_witness"), pipeline(sha, "hash_pair"),
+        pipeline(sha, "hash_goldilocks"), pipeline(sha, "hash_pair"),
         pipeline(rv, "open_columns"), pipeline(rv, "evaluate"),
-        pipeline(rv, "products"), pipeline(rv, "reciprocals"), pipeline(sampling, "gather")
+        pipeline(rv, "evaluate_grouped"), pipeline(rv, "invert_stripes"),
+        pipeline(rv, "prepare_aux"), pipeline(rv, "gather")
     ]);
 
     const usage = GPUBufferUsage, queue = gpu.queue;
@@ -171,9 +174,8 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
     const input = buffer("message", maxRaw);
     const encoded = buffer("encoding", maxEncoded);
     let aggregate;
-    const totals = buffer("stripe totals", maxRaw / 32);
-    let columns;
-    const weights = buffer("test weights", 3 * maxRaw / k);
+    let columns, openingBatch, deferredBytes = 0;
+    const weights = buffer("test weights", repetitions * 3 * maxRaw / k);
     const roots = upload("twiddles", factors);
     const stage = buffer("readback", maxRaw + 8 * timerSlots, usage.MAP_READ | usage.COPY_DST);
     const queries = timers ? gpu.createQuerySet({type: "timestamp", count: timerSlots}) : null;
@@ -251,12 +253,12 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
         pass.setBindGroup(0, group);
         pass.dispatchWorkgroups(x, y);
     }
-    function onePass(cmd, label, kernel, resources, items, first = 0) {
+    function onePass(cmd, label, kernel, resources, items, first = 0, y = 1) {
         const pass = startPass(cmd, label);
-        dispatch(pass, kernel, bind(kernel, resources, first), groups(items));
+        dispatch(pass, kernel, bind(kernel, resources, first), groups(items), y);
         pass.end();
     }
-    const byEntry = new Map(kernels), opening = [];
+    const byEntry = new Map(kernels), opening = [], auxBindings = new Map();
     function uniform(h) {
         return upload("transform configuration", new Uint32Array([k, n, h, 0]), usage.UNIFORM);
     }
@@ -277,9 +279,28 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
         check(count > 0 && Number.isInteger(count) && raw.byteLength <= maxRaw, "invalid message tile");
         return count;
     }
-    function encode(cmd, label, raw, prune = false) {
+    function encode(cmd, label, raw, prune = false, auxiliary = false) {
         const count = rows(raw);
         write(input, raw);
+        if (auxiliary) {
+            // Form Y = Z / X directly in the uploaded message. The kernel
+            // borrows NTT output space for stripe prefixes and uses only K
+            // from the first opening configuration. No reciprocal readback.
+            check(count % 3 === 0, "expected complete auxiliary triples");
+            let binding = auxBindings.get(count);
+            if (!binding) {
+                binding = gpu.createBindGroup({layout: prepareAux.getBindGroupLayout(0), entries: [
+                    {binding: 4, resource: {buffer: input, size: raw.byteLength}},
+                    {binding: 5, resource: {buffer: encoded, size: raw.byteLength}},
+                    {binding: 11, resource: {buffer: opening[0]}}
+                ]});
+                auxBindings.set(count, binding);
+            }
+            const aux = startPass(cmd, "aux.prepare");
+            dispatch(aux, prepareAux, binding, groups(Math.ceil(count * k / 3 / 32)));
+            aux.end();
+            ++stats.auxiliaryTiles;
+        }
         const pass = startPass(cmd, label);
         const stop = prune ? prefix : plan.length;
         for (let i = 0; i < stop; ++i) {
@@ -301,8 +322,8 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
         }
     }
     async function digest(cmd, kernel, size, out, label) {
-        check(out.byteLength === row, "invalid digest output length");
-        onePass(cmd, label, kernel, [[encoded, size], [input, row]], n);
+        check(out.byteLength === digestRow, "invalid digest output length");
+        onePass(cmd, label, kernel, [[encoded, size], [input, digestRow]], n);
         await read(cmd, input, out);
     }
     async function commit(raw, out) {
@@ -318,10 +339,10 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
         await digest(gpu.createCommandEncoder(), hashWitness, size, out, "hash.sha256");
     }
     async function pair(left, right, out) {
-        check(left.byteLength === row && right.byteLength === row, "invalid digest pair");
+        check(left.byteLength === digestRow && right.byteLength === digestRow, "invalid digest pair");
         write(encoded, left);
-        write(encoded, right, row);
-        await digest(gpu.createCommandEncoder(), hashPair, 2 * row, out, "pair.sha256");
+        write(encoded, right, digestRow);
+        await digest(gpu.createCommandEncoder(), hashPair, 2 * digestRow, out, "pair.sha256");
     }
 
     // The same left-to-right binary carry as Frontier<Digests> in
@@ -329,32 +350,33 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
     const levels = [], spare = [];
     let tiles = 0;
     function merge(cmd, left) {
-        cmd.copyBufferToBuffer(left, 0, encoded, 0, row);
-        cmd.copyBufferToBuffer(input, 0, encoded, row, row);
-        onePass(cmd, "pair.sha256", hashPair, [[encoded, 2 * row], [input, row]], n);
+        cmd.copyBufferToBuffer(left, 0, encoded, 0, digestRow);
+        cmd.copyBufferToBuffer(input, 0, encoded, digestRow, digestRow);
+        onePass(cmd, "pair.sha256", hashPair, [[encoded, 2 * digestRow], [input, digestRow]], n);
     }
     function clearFrontier() {
         for (const buf of levels) if (buf) release(buf);
         for (const buf of spare) release(buf);
         levels.length = spare.length = tiles = 0;
     }
-    async function push(raw, isEncoded = false) {
+    async function push(raw, isEncoded = false, auxiliary = false) {
+        check(!(isEncoded && auxiliary), "cannot prepare encoded rows");
         check(!aggregate, "cannot push during tests");
         let level = 0;
         while (levels[level]) ++level;
         check(tiles < 2 ** maxLevels, "too many tiles in this chunk");
         let upload = raw.byteLength;
-        await reserve(upload, level + (isEncoded ? 1 : 2));
+        await reserve(upload, level + (isEncoded ? 1 : 2) + Number(auxiliary));
         const cmd = gpu.createCommandEncoder();
         if (isEncoded) {
-            check(upload === 3 * row, "expected three encoded masks");
+            check(upload === testRows * row, "expected one encoded mask per test");
             if (upload > uploadWindow) {
                 await uploadLarge(encoded, raw);
                 upload = 0;
             } else write(encoded, raw);
-        } else encode(cmd, "commit.ntt", raw);
+        } else encode(cmd, "commit.ntt", raw, false, auxiliary);
         const size = isEncoded ? raw.byteLength : 4 * raw.byteLength;
-        onePass(cmd, "commit.sha256", hashWitness, [[encoded, size], [input, row]], n);
+        onePass(cmd, "commit.sha256", hashWitness, [[encoded, size], [input, digestRow]], n);
         for (let i = 0; i < level; ++i) {
             merge(cmd, levels[i]);
             spare.push(levels[i]);
@@ -362,8 +384,8 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
         }
         // Same-command reuse is safe because copy and compute commands
         // execute in order. Allocate only at a new high-water mark.
-        levels[level] = spare.pop() ?? buffer("digest subtree", row, usage.COPY_SRC | usage.COPY_DST);
-        cmd.copyBufferToBuffer(input, 0, levels[level], 0, row);
+        levels[level] = spare.pop() ?? buffer("digest subtree", digestRow, usage.COPY_SRC | usage.COPY_DST);
+        cmd.copyBufferToBuffer(input, 0, levels[level], 0, digestRow);
         submit(cmd);
         pending += upload;
         ++queued;
@@ -372,46 +394,57 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
         stats.maxFrontierBuffers = Math.max(stats.maxFrontierBuffers, live + spare.length);
     }
     async function finishCommit(out) {
-        check(tiles && out.byteLength === row, "invalid commitment output");
+        check(tiles && out.byteLength === digestRow, "invalid commitment output");
         // For a non-power-of-two count the lowest occupied level is the
         // rightmost subtree. Prepend each larger older subtree in turn.
         const remaining = levels.filter(Boolean);
         await reserve(0, remaining.length - 1);
         const cmd = gpu.createCommandEncoder();
-        cmd.copyBufferToBuffer(remaining[0], 0, input, 0, row);
+        cmd.copyBufferToBuffer(remaining[0], 0, input, 0, digestRow);
         for (let i = 1; i < remaining.length; ++i) merge(cmd, remaining[i]);
         await read(cmd, input, out);
         stats.commitTiles.push(tiles);
         clearFrontier();
     }
 
-    async function gather(raw, indices, out) {
+    async function gather(raw, indices, out, auxiliary = false) {
         const count = rows(raw);
         const size = indices.byteLength;
+        const prune = indices.length <= 256;
+        const defer = out.byteLength === 0;
+        const bytes = count * indices.length * cell;
+        const total = deferredBytes + bytes;
         check(indices instanceof Uint32Array && indices.length && indices.length <= n &&
-              out.byteLength === count * indices.length * cell, "invalid opening dimensions");
+              (defer || out.byteLength === total), "invalid opening dimensions");
+        if (defer || deferredBytes) check(prune && total <= maxRaw, "invalid opening batch");
         for (const id of indices) check(id < n, "invalid opening column");
+        const upload = raw.byteLength + size;
+        await reserve(upload, 2 + Number(auxiliary));
         columns ??= buffer("sample columns", 4 * n);
         write(columns, indices);
         const cmd = gpu.createCommandEncoder();
-        const prune = indices.length <= 256;
-        encode(cmd, "gather.ntt", raw, prune);
+        encode(cmd, "gather.ntt", raw, prune, auxiliary);
         if (!prune) {
-            check(out.byteLength <= maxRaw, "opening too large for readback scratch");
+            const dst = out.byteLength <= maxRaw ? input : buffer("full opening", out.byteLength);
             const pass = startPass(cmd, "gather.full");
             const entries = [
-                {binding: 0, resource: {buffer: input, size: out.byteLength}},
+                {binding: 0, resource: {buffer: dst, size: out.byteLength}},
                 {binding: 1, resource: {buffer: encoded, size: count * row}},
-                {binding: 4, resource: {buffer: columns, size}}
+                {binding: 10, resource: {buffer: columns, size}}
             ];
             const group = gpu.createBindGroup({layout: gatherAll.getBindGroupLayout(0), entries});
-            dispatch(pass, gatherAll, group, groups(out.byteLength / cell));
+            dispatch(pass, gatherAll, group, groups(out.byteLength / cell, 256));
             pass.end();
-            await read(cmd, input, out);
+            try {
+                await read(cmd, dst, out);
+                stats.gatherReadbacks += Math.ceil(out.byteLength / maxRaw);
+            } finally {
+                if (dst !== input) release(dst);
+            }
             return;
         }
         // Route only the sampled columns after the 512-point tile transform.
-        let from = encoded, to = input, items = (out.byteLength / cell) * (n / 1024);
+        let from = encoded, to = input, items = (bytes / cell) * (n / 1024);
         const pass = startPass(cmd, "gather.pruned");
         for (const config of opening) {
             const group = bind(openColumns, [
@@ -422,33 +455,44 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
             items /= 2;
         }
         pass.end();
+        // Preserve sampled columns before the next NTT reuses both scratch
+        // buffers. One readback flushes all tiles in their original order.
+        if (defer || deferredBytes) {
+            openingBatch ??= buffer("opening batch", maxRaw, usage.COPY_SRC | usage.COPY_DST);
+            cmd.copyBufferToBuffer(from, 0, openingBatch, deferredBytes, bytes);
+            if (defer) {
+                submit(cmd);
+                deferredBytes = total;
+                pending += upload;
+                ++queued;
+                return;
+            }
+            from = openingBatch;
+        }
         await read(cmd, from, out);
+        deferredBytes = 0;
+        ++stats.gatherReadbacks;
     }
 
-    async function invert(values, invertCPU) {
+    // One invocation handles a stripe of up to 32 denominators. The lane
+    // product is inverted on-device, avoiding any mid-stripe CPU round trip.
+    async function invert(values) {
         check(!(values.byteLength % cell), "invalid denominator count");
         const bytes = asBytes(values);
         for (let i = 0; i < bytes.length; i += maxRaw) {
             const tile = bytes.subarray(i, i + maxRaw);
-            // The first stripe of the source tile is no longer needed on
-            // the host until the final readback. Reuse it for the CPU call.
             const lanes = Math.ceil(tile.length / cell / 32);
-            const stripe = tile.subarray(0, lanes * cell);
-            const buffers = [[input, tile.length], [encoded, tile.length], [totals, stripe.length]];
+            // The reciprocal readback also collects timestamps from prior
+            // work. Avoid a separate GPU fence before every block.
+            await reserve(tile.length, 1);
             write(input, tile);
-            let cmd = gpu.createCommandEncoder();
-            onePass(cmd, "invert.products", products, buffers, lanes, 4);
-            await read(cmd, totals, stripe);
-            const t = performance.now();
-            await invertCPU(stripe);
-            add(stats.wallMs, "invert.stripes", performance.now() - t);
-            write(totals, stripe);
-            cmd = gpu.createCommandEncoder();
-            onePass(cmd, "invert.reciprocals", reciprocals, buffers, lanes, 4);
+            const cmd = gpu.createCommandEncoder();
+            onePass(cmd, "invert.stripes", invertStripes, [
+                [input, tile.length], [encoded, tile.length]
+            ], lanes, 4);
             await read(cmd, input, tile);
         }
     }
-
 
     const cache = [];
     let cacheBytes = 0;
@@ -460,7 +504,7 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
         check(!tiles, "unfinished commitment");
         await drain();
         clearCache();
-        aggregate ??= buffer("aggregate", 3 * row);
+        aggregate ??= buffer("aggregate", testRows * row);
         const cmd = gpu.createCommandEncoder();
         cmd.clearBuffer(aggregate);
         submit(cmd);
@@ -472,12 +516,13 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
         clearCache();
     }
 
-    async function test(raw, coeff, factors) {
+    async function test(raw, coeff, factors, shared = false, auxiliary = false) {
         const count = rows(raw);
         const size = 4 * coeff.byteLength;
-        const triples = factors.byteLength / (2 * cell) - count;
-        check(aggregate && size === count * row && Number.isInteger(triples) &&
-              triples >= 0 && 3 * triples <= count, "invalid test tile");
+        const triples = factors.byteLength / (repetitions * cell) - 2 * count;
+        check(aggregate && size === repetitions * count * row && Number.isInteger(triples) &&
+              triples >= 0 && 3 * triples <= count && (!auxiliary || 3 * triples === count),
+              "invalid test tile");
         const entry = cache.find(e => e.offset === coeff.byteOffset && e.size === size &&
                                      e.source === coeff.buffer);
         const upload = raw.byteLength + factors.byteLength;
@@ -492,33 +537,39 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
                 release(old.buf);
                 cacheBytes -= old.size;
             }
-            // Coefficients start as K-point messages. Submit their transform
-            // before the witness write reuses input, then keep the resulting
-            // 4K-point rows on the device for all other blocks in this family.
-            await reserve(coeff.byteLength, 1);
+            // Encode the repeated K-point messages in bounded chunks. Both
+            // sets fit the same coefficient binding, but their combined raw
+            // size can exceed the 16 MiB witness scratch buffer.
             buf = buffer("encoded coefficients", size, usage.STORAGE | usage.COPY_DST);
-            const init = gpu.createCommandEncoder();
-            encode(init, "tests.coeffNtt", coeff);
-            init.copyBufferToBuffer(encoded, 0, buf, 0, size);
-            submit(init);
-            pending += coeff.byteLength;
-            ++queued;
+            const bytes = asBytes(coeff);
+            for (let i = 0; i < bytes.length; i += maxRaw) {
+                const chunk = bytes.subarray(i, i + maxRaw);
+                await reserve(chunk.length, 1);
+                const init = gpu.createCommandEncoder();
+                encode(init, "tests.coeffNtt", chunk);
+                init.copyBufferToBuffer(encoded, 0, buf, 4 * i, 4 * chunk.length);
+                submit(init);
+                pending += chunk.length;
+                ++queued;
+            }
             cache.push({source: coeff.buffer, offset: coeff.byteOffset, size, buf});
             cacheBytes += size;
         }
-        await reserve(upload, 2);
+        await reserve(upload, 2 + Number(auxiliary));
         const cmd = gpu.createCommandEncoder();
         write(weights, factors);
-        encode(cmd, "tests.ntt", raw);
-        onePass(cmd, "tests.dot", evaluate, [
-            [aggregate], [encoded, size], [buf], [weights, factors.byteLength]
-        ], n);
+        encode(cmd, "tests.ntt", raw, false, auxiliary);
+        // The y dimension runs both independently weighted tests against
+        // the same witness encoding. Each invocation writes one column.
+        onePass(cmd, "tests.dot", shared ? grouped : evaluate, [
+            [aggregate], [encoded, count * row], [buf], [weights, factors.byteLength]
+        ], n, 0, repetitions);
         submit(cmd);
         pending += upload;
         ++queued;
     }
     async function finishTests(out) {
-        check(aggregate && out.byteLength === row * 3, "invalid aggregate");
+        check(aggregate && out.byteLength === row * testRows, "invalid aggregate");
         await read(gpu.createCommandEncoder(), aggregate, out);
         clearCache();
         release(aggregate);
@@ -528,6 +579,7 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
     async function close() {
         if (closed) return;
         try {
+            check(!deferredBytes, "opening batch was never flushed");
             await drain();
         } finally {
             closed = true;
@@ -542,7 +594,7 @@ async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefi
         return async (...args) => {
             healthy();
             const start = performance.now();
-            if (queued && !["test", "push", "finishCommit", "finishTests"].includes(key)) await drain();
+            if (queued && !["test", "push", "invert", "gather", "finishCommit", "finishTests"].includes(key)) await drain();
             await fn(...args);
             healthy();
             add(stats.calls, key, 1);

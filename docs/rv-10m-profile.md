@@ -1,5 +1,7 @@
 # WebGPU profile for 10 million RV32IM instructions
 
+> Historical BN254 results. Use commit `a583649` to reproduce these commands. See the [Goldilocks measurements](rv-goldilocks.md) for this branch.
+
 The same vector-sum/XOR loop ran to completion on an Apple M4 Max with Metal, eight CPU workers and K = 131,072. All seven 10M proofs use identical ELF bytes, public input and expected output. Each was checked in a separate CPU-only verifier process. All runs were sequential. There is one observation per native configuration and two per Chrome configuration. Results are specific to this program, step bound and hardware.
 
 ## Where time goes

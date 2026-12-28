@@ -26,19 +26,12 @@ onmessage = async ({data: {token,config}}) => {
             if (heap.buffer !== mod.HEAPU8.buffer) throw Error("unexpected heap change");
             Atomics.store(mail,0,0);
             backend.postMessage({op,args});
-            for (;;) {
-                if (Atomics.wait(mail,0,0,90000) === "timed-out") throw Error("GPU worker timeout");
-                const state = Atomics.load(mail,0);
-                if (state === 2) {
-                    mod._rv_invert(mail[1],mail[2]);
-                    Atomics.store(mail,0,0);
-                    Atomics.notify(mail,0);
-                    continue;
-                }
-                if (state === -1) throw Error(message());
-                if (op === 10) gpu=JSON.parse(message());
-                return 0;
-            }
+            if (Atomics.wait(mail,0,0,90000) === "timed-out") throw Error("GPU worker timeout");
+            const state = Atomics.load(mail,0);
+            if (state === -1) throw Error(message());
+            if (state !== 1) throw Error("Unexpected GPU worker state");
+            if (op === 10) gpu=JSON.parse(message());
+            return 0;
         };
         const data=mod._malloc(elf.byteLength);
         mod.HEAPU8.set(new Uint8Array(elf),data);

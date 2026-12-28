@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""RV32IM size search and sequential macOS measurements. Run at worktree root."""
+"""Goldilocks RV32IM size search and sequential macOS measurements. Run at worktree root."""
 import argparse
 import csv
 import re
@@ -11,10 +11,15 @@ from pathlib import Path
 
 CPU = "build/batch/riscv_batch"
 GPU = "build/batch-gpu/riscv_batch"
-ROOT = Path("build/rv-measure")
-DATA = Path("docs/rv-results.csv")
-GRID = Path("docs/rv-packing.csv")
+ROOT = Path("build/rv-goldilocks-measure")
+DATA = Path("docs/rv-goldilocks-results.csv")
+GRID = Path("docs/rv-goldilocks-packing.csv")
 LIMIT = 2_000_000_000
+# Match zkp/rv/ntt.hpp. Goldilocks cells take 8 bytes and SHA-256 digests take 32.
+FIELD_BYTES, DIGEST_BYTES = 8, 32
+SAMPLES = 192
+LOOKUP_REPETITIONS, TEST_REPETITIONS = 2, 2
+TEST_ROWS = 3 * TEST_REPETITIONS
 CASES = {"100k": (100000, 1), "1m": (1000000, 1), "10m": (10000000, 1),
          "x100": (64, 100), "x200": (64, 200), "x500": (64, 500)}
 
@@ -48,15 +53,20 @@ def ceil(n, k):
     return (n + k - 1) // k
 
 
+def frame_bytes(wires, products, queries):
+    return FIELD_BYTES * (1 + wires + 3 * products + 2 * LOOKUP_REPETITIONS * queries)
+
+
 def candidates(case, args, range_limb=8):
     steps, runs = CASES[case]
     for bits in (4, 8):
         one, two = (layout(args, b, 8192, bits, range_limb) for b in (1, 2))
+        endpoint_frame = frame_bytes(one["wires1"], one["products1"], one["lookups1"])
         for k in [256 << i for i in range(10)]:
-            width = k - 192
+            width = k - SAMPLES
             rows = lambda x: ceil(x, width)
-            a = rows(one["wires1"]) + 3 * rows(one["products1"])
-            u = 3 * rows(one["lookups1"])
+            endpoint_rows = rows(one["wires1"]) + 3 * rows(one["products1"])
+            endpoint_rows += 3 * rows(LOOKUP_REPETITIONS * one["lookups1"])
             by_size = []
             for b in range(1, 4097):
                 def count(key):
@@ -66,14 +76,15 @@ def candidates(case, args, range_limb=8):
                 products = count("products0") + bool(steps % b)
                 queries = count("lookups0")
                 base = rows(wires) + 3 * rows(products)
-                aux = 3 * rows(queries)
-                frame = 32 * (1 + wires + 3 * products + 2 * queries)
-                template = 128 * k * max(base + aux, a + u)
+                # Repetition triples are interleaved before the row boundary.
+                aux = 3 * rows(LOOKUP_REPETITIONS * queries)
+                frame = max(frame_bytes(wires, products, queries), endpoint_frame)
+                template = FIELD_BYTES * TEST_REPETITIONS * 4 * k * max(base + aux, endpoint_rows)
                 if template > 256 << 20 or frame > 128 << 20:
                     continue
-                total = runs * (blocks * (base + aux) + a + u) + 3 + rows(one["tables"])
-                fixed = 80 + 32 * (12 * k + 192 * total)
-                upper = fixed + 2 * 192 * 32 * ((4*k).bit_length()-1)
+                total = runs * (blocks * (base + aux) + endpoint_rows) + TEST_ROWS + rows(one["tables"])
+                fixed = 80 + FIELD_BYTES * (TEST_ROWS * 4 * k + SAMPLES * total)
+                upper = fixed + 2 * SAMPLES * DIGEST_BYTES * ((4*k).bit_length()-1)
                 info = dict(case=case, steps=steps, runs=runs, limb=bits, packing=k,
                             block=b, slots=runs*blocks*b, rows=total, template_bytes=template,
                             fixed_bytes=fixed, upper_bytes=upper, best_block=0, selected=0)

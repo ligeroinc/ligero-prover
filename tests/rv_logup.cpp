@@ -49,7 +49,7 @@ int main(int argc,char** argv) try {
     } else if(action=="reject") {
         auto& f=job.families[0];
         auto good=f.capture;
-        for(int fault=0;fault<4;++fault) {
+        for(int fault=0;fault<6;++fault) {
             f.capture=[&](size_t i,bool hist) {
                 auto block=good(i,hist);
                 if(i==0 && fault==0) block.values[1]=99; // unknown tuple
@@ -58,7 +58,8 @@ int main(int argc,char** argv) try {
             };
             testing::Hooks hooks{1};
             if(fault>=2) hooks.change_aux=[&](size_t,size_t b,std::span<F> aux) {
-                if(!b) aux[256+(fault==2?0:6)]+=1; // inverse or disabled
+                // Corrupt either lookup trial on a live or disabled query.
+                if(!b) aux[256+(fault<4?0:6*lookup_repetitions)+(fault%2)]+=1;
             };
             testing::prove(job,options,file,hooks);
             reject([&]{ verify(job,options,file); });
@@ -72,12 +73,19 @@ int main(int argc,char** argv) try {
             std::ofstream(file,std::ios::binary).write(data.data(),data.size());
             reject([&]{verify(job,options,file);});
         };
-        for(size_t pos:std::array<size_t,8>{0,8,16,48,80,80+3*1024*32,
-                                            bytes.size()-1,bytes.size()-4*192*32-1}) {
+        constexpr size_t row_bytes=4*256*sizeof(F);
+        static_assert(test_rows==6 && sizeof(F)==8);
+        for(size_t row=0;row<test_rows;++row) {
+            auto bad=bytes;
+            bad.at(80+row*row_bytes)^=1;
+            invalid(bad);
+        }
+        for(size_t pos:std::array<size_t,7>{0,8,16,48,80+test_rows*row_bytes,
+                                            bytes.size()-1,bytes.size()-test_rows*192*sizeof(F)-1}) {
             auto bad=bytes; bad.at(pos)^=1; invalid(bad);
         }
         auto bad=bytes;
-        std::fill_n(bad.begin()+80,32,char(255)); invalid(bad);
+        std::fill_n(bad.begin()+80,sizeof(F),char(255)); invalid(bad);
         bytes.push_back(0); invalid(bytes);
         bytes.resize(bytes.size()-2); invalid(bytes);
     } else return 1;

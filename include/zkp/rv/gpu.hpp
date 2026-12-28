@@ -36,17 +36,24 @@ public:
 
     // Fold a power-of-two chunk on device. A partial last chunk is valid.
     static constexpr size_t commitment_chunk = 8192;
-    void push(std::span<const F> tile, bool encoded);
+    // An auxiliary tile consists of X,Y,Z triples. Before its NTT the
+    // device fills Y=Z/X at data positions, preserving all private tails.
+    void push(std::span<const F> tile, bool encoded, bool auxiliary = false);
     batch::Digests finish_commit();
     batch::Digests commit(std::span<const F> raw);
-    std::vector<F> gather(std::span<const F> raw, std::span<const size_t> indices);
+    // Deferred pruned openings are returned in order by the next nondeferred
+    // gather. Limit the combined result to 16 MiB and flush before other work.
+    std::vector<F> gather(std::span<const F> raw, std::span<const size_t> indices,
+                          bool auxiliary = false, bool defer = false);
     void invert(std::span<F> values);
 
-    // The final 3 * quadratic_weights.size() rows are contiguous X,Y,Z triples.
+    // A tile contains ordinary rows followed by contiguous X,Y,Z triples.
+    // Coefficients and each weight vector are repetition-major. One witness
+    // encoding feeds both tests. Output is [repetition][code,linear,quad][N].
     void reset_tests();
     void test(std::span<const F> raw, std::span<const F> coeff,
               std::span<const F> code_weights, std::span<const F> linear_weights,
-              std::span<const F> quadratic_weights);
+              std::span<const F> quadratic_weights, bool auxiliary = false);
     std::vector<F> finish_tests();
 
 private:

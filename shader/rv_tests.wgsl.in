@@ -1,109 +1,114 @@
 // SPDX-License-Identifier: Apache-2.0
-// Row-weighted Ligero tests and batched LogUp reciprocals.
-@LIGETRON_WGSL_BIGINT_CONTENT@
-@LIGETRON_WGSL_BN254FR_CONTENT@
+// Goldilocks test vectors, LogUp reciprocals and column openings.
+@RV_GOLDILOCKS@
 
-var<private> powmod_table : array<bigint, 32>; // unused by these entry points
+@group(0) @binding(0) var<storage, read_write> sums : array<Gold>;
+@group(0) @binding(1) var<storage, read> codewords : array<Gold>;
+@group(0) @binding(2) var<storage, read> coeff : array<Gold>;
+@group(0) @binding(3) var<storage, read> weights : array<Gold>;
 
-@group(0) @binding(0) var<storage, read_write> sums : array<bigint>;
-@group(0) @binding(1) var<storage, read> codewords : array<bigint>;
-@group(0) @binding(2) var<storage, read> coeff : array<bigint>;
-@group(0) @binding(3) var<storage, read> weights : array<bigint>;
-
-// Each column has one writer. Successive tile dispatches reduce directly
-// into the three output rows. The host supplies code weights times R,
-// linear weights times R^2, then pairs (q*R^2, q*R) for each XYZ triple.
-fn accumulate(i : u32, grouped : bool) {
-    let n = arrayLength(&sums) / 3u;
+// Workgroup Y selects an independent repetition. Both read the same witness.
+// Each repetition owns three output vectors and one coefficient matrix.
+// Weights are concatenated in order [code0,code1,lin0,lin1,quad0,quad1].
+fn accumulate(i: u32, rep: u32, grouped: bool) {
+    let n = arrayLength(&sums) / 6u;
     if (i >= n) { return; }
     let rows = arrayLength(&codewords) / n;
-    let triples = (arrayLength(&weights) - 2u * rows) / 2u;
-    var code = sums[i];
-    var linear = sums[i + n];
-    var quadratic = sums[i + 2u * n];
-    var outer_sum : bigint;
-    var middle : bigint;
+    let triples = arrayLength(&weights) / 2u - 2u * rows;
+    let index = 3u * rep * n + i;
+    var code = sums[index];
+    var linear = sums[index + n];
+    var quadratic = sums[index + 2u * n];
+    var outer_sum: Gold;
+    var middle: Gold;
+    let cw = rep * rows;
+    let lw = cw + 2u * rows;
+    let qw = 4u * rows + rep * triples;
     for (var r = 0u; r < rows; r++) {
         let j = r * n + i;
         let value = codewords[j];
-        code = bn254fr_reduce(bigint_add(code, montgomery_mul(value, weights[r])));
-        let dot = montgomery_mul(value, coeff[j]);
+        code = gold_add(code, gold_mul(value, weights[cw + r]));
+        let dot = gold_mul(value, coeff[cw * n + j]);
         if (grouped) {
             if (r % 3u == 1u) {
-                middle = bn254fr_reduce(bigint_add(middle, dot));
+                middle = gold_add(middle, dot);
             } else {
-                outer_sum = bn254fr_reduce(bigint_add(outer_sum, dot));
+                outer_sum = gold_add(outer_sum, dot);
             }
         } else {
-            let term = montgomery_mul(dot, weights[rows + r]);
-            linear = bn254fr_reduce(bigint_add(linear, term));
+            linear = gold_add(linear, gold_mul(dot, weights[lw + r]));
         }
     }
     if (grouped) {
-        linear = bn254fr_reduce(bigint_add(linear, montgomery_mul(outer_sum, weights[rows])));
-        linear = bn254fr_reduce(bigint_add(linear, montgomery_mul(middle, weights[rows + 1u])));
+        linear = gold_add(linear, gold_mul(outer_sum, weights[lw]));
+        linear = gold_add(linear, gold_mul(middle, weights[lw + 1u]));
     }
     for (var t = 0u; t < triples; t++) {
         let j = (rows - 3u * (triples - t)) * n + i;
-        let w = 2u * (rows + t);
-        let xy = montgomery_mul(codewords[j], codewords[j + n]);
-        let a = montgomery_mul(xy, weights[w]);
-        let b = montgomery_mul(codewords[j + 2u * n], weights[w + 1u]);
-        let diff = bn254fr_reduce(bigint_sub(bigint_add(a, BN254_p), b));
-        quadratic = bn254fr_reduce(bigint_add(quadratic, diff));
+        let diff = gold_sub(gold_mul(codewords[j], codewords[j + n]), codewords[j + 2u * n]);
+        quadratic = gold_add(quadratic, gold_mul(diff, weights[qw + t]));
     }
-    sums[i] = code;
-    sums[i + n] = linear;
-    sums[i + 2u * n] = quadratic;
+    sums[index] = code;
+    sums[index + n] = linear;
+    sums[index + 2u * n] = quadratic;
 }
 
 @compute @workgroup_size(128)
 fn evaluate(@builtin(global_invocation_id) id : vec3u) {
-    accumulate(id.x, false);
+    accumulate(id.x, id.y, false);
 }
 
-// Base rows share one power. Auxiliary Y rows share a second weight.
-// Scale their two dot products once each, independent of tile height.
+// Base rows can share one power. For an auxiliary tile with shared X,Z
+// powers, scale its Y and X,Z dot products only once each.
 @compute @workgroup_size(128)
 fn evaluate_grouped(@builtin(global_invocation_id) id : vec3u) {
-    accumulate(id.x, true);
+    accumulate(id.x, id.y, true);
 }
 
-@group(0) @binding(4) var<storage, read_write> values : array<bigint>;
-@group(0) @binding(5) var<storage, read_write> prefixes : array<bigint>;
-@group(0) @binding(6) var<storage, read_write> totals : array<bigint>;
+@group(0) @binding(4) var<storage, read_write> values : array<Gold>;
+@group(0) @binding(5) var<storage, read_write> prefixes : array<Gold>;
 
-// Stride by lane count so adjacent lanes issue contiguous loads. Each
-// lane visits at most 32 entries. Starting at ordinary 1 makes prefix[j]
-// a product of (value/R) factors. Only lane totals cross to the CPU for
-// a single batch inversion, including an incomplete last stripe.
+fn squares(x: Gold, count: u32) -> Gold {
+    var a = x;
+    for (var i = 0u; i < count; i++) { a = gold_mul(a, a); }
+    return a;
+}
+
+// mk = x^(2^k-1). Use p-2 = (2^31-1)*2^33 + (2^32-1).
+fn gold_inverse(x: Gold) -> Gold {
+    let m2 = gold_mul(gold_mul(x, x), x);
+    let m3 = gold_mul(gold_mul(m2, m2), x);
+    let m6 = gold_mul(squares(m3, 3u), m3);
+    let m12 = gold_mul(squares(m6, 6u), m6);
+    let m15 = gold_mul(squares(m12, 3u), m3);
+    let m30 = gold_mul(squares(m15, 15u), m15);
+    let m31 = gold_mul(gold_mul(m30, m30), x);
+    let t = gold_mul(m31, m31);
+    return gold_mul(squares(t, 32u), gold_mul(t, x));
+}
+
+// Stride by lane count for coalesced memory access. Each thread inverts one
+// product of up to 32 nonzero denominators. No intermediate CPU round trip.
 @compute @workgroup_size(128)
-fn products(@builtin(global_invocation_id) id : vec3u) {
-    let stride = arrayLength(&totals);
+fn invert_stripes(@builtin(global_invocation_id) id : vec3u) {
+    let count = arrayLength(&values);
+    let stride = (count + 31u) / 32u;
     if (id.x >= stride) { return; }
-    var product = bigint_from_u32(1u);
-    for (var j = id.x; j < arrayLength(&values); j += stride) {
+    var product = values[id.x];
+    var j = id.x;
+    while (j + stride < count) {
+        j += stride;
         prefixes[j] = product;
-        product = montgomery_mul(product, values[j]);
+        product = gold_mul(product, values[j]);
     }
-    totals[id.x] = product;
-}
-
-// acc is the reciprocal of prefix[j] * values[j]/R. The factor 1/R
-// from the final Montgomery multiplication gives an ordinary reciprocal.
-@compute @workgroup_size(128)
-fn reciprocals(@builtin(global_invocation_id) id : vec3u) {
-    let stride = arrayLength(&totals);
-    if (id.x >= stride) { return; }
-    var acc = totals[id.x];
-    var j = id.x + ((arrayLength(&values) - 1u - id.x) / stride) * stride;
-    loop {
+    var acc = gold_inverse(product);
+    while (j > id.x) {
         let x = values[j];
-        values[j] = montgomery_mul(prefixes[j], acc);
-        if (j < stride) { break; }
-        acc = montgomery_mul(acc, x);
+        values[j] = gold_mul(prefixes[j], acc);
+        acc = gold_mul(acc, x);
         j -= stride;
     }
+    values[id.x] = acc;
 }
 
 // After the 512-point NTTs, each requested output follows just one
@@ -115,21 +120,60 @@ struct OpeningConfig {
     span : u32, // resulting subtransform size (starts at 1024)
     unused : u32,
 }
-@group(0) @binding(7) var<storage, read> partial : array<bigint>;
-@group(0) @binding(8) var<storage, read_write> compact : array<bigint>;
-@group(0) @binding(9) var<storage, read> roots : array<bigint>;
+@group(0) @binding(7) var<storage, read> partial : array<Gold>;
+@group(0) @binding(8) var<storage, read_write> compact : array<Gold>;
+@group(0) @binding(9) var<storage, read> roots : array<Gold>;
 @group(0) @binding(10) var<storage, read> columns : array<u32>;
 @group(0) @binding(11) var<uniform> config : OpeningConfig;
 
-// Same lazy reduction and twiddle ordering as batch_ntt.forward_butterfly.
+// In a tile of X,Y,Z triples, assign 32 logical slots to each lane.
+// The raw array has K entries per row, so the stripe count divides exactly.
+// Ignore the 192 random cells per row. Unused data slots have X=Z=0 and
+// must not zero a stripe product. The host validates every used denominator.
+@compute @workgroup_size(128)
+fn prepare_aux(@builtin(global_invocation_id) id : vec3u) {
+    let k = config.k;
+    let data = k - 192u;
+    let count = arrayLength(&values) / 3u;
+    let stride = count / 32u;
+    if (id.x >= stride) { return; }
+    var product = Gold(1u, 0u);
+    for (var j = id.x; j < count; j += stride) {
+        let col = j & (k - 1u);
+        if (col >= data) { continue; }
+        let x = j + 2u * (j - col);
+        let z = values[x + 2u*k];
+        if (all(z == Gold(0u))) { continue; }
+        prefixes[j] = product;
+        product = gold_mul(product, values[x]);
+    }
+    var acc = gold_inverse(product);
+    for (var tail = count; tail > 0u; tail -= stride) {
+        let j = tail - stride + id.x;
+        let col = j & (k - 1u);
+        if (col >= data) { continue; }
+        let x = j + 2u * (j - col);
+        let z = values[x + 2u*k];
+        var y = Gold(0u);
+        if (any(z != Gold(0u))) {
+            y = gold_mul(prefixes[j], acc);
+            acc = gold_mul(acc, values[x]);
+            // Signed enables are normally +1 or -1.
+            if (all(z == Gold(0u, 0xffffffffu))) { y = gold_sub(Gold(0u), y); }
+            else if (any(z != Gold(1u, 0u))) { y = gold_mul(y, z); }
+        }
+        values[x + k] = y;
+    }
+}
+
+// Same twiddle ordering as the Goldilocks forward butterfly.
 // Bit h of the selected column chooses the upper or lower result.
-fn selected(a : bigint, b : bigint, col : u32, h : u32) -> bigint {
+fn selected(a : Gold, b : Gold, col : u32, h : u32) -> Gold {
     let j = col & (h - 1u);
     let root = roots[config.k / 2u + j * (config.n / (2u * h))];
-    let x = bn254fr_reduce_2p(a);
-    let y = montgomery_mul_2p(b, root);
-    if ((col & h) == 0u) { return bigint_add(x, y); }
-    return bigint_sub(bigint_add(x, BN254_2p), y);
+    let y = gold_mul(b, root);
+    if ((col & h) == 0u) { return gold_add(a, y); }
+    return gold_sub(a, y);
 }
 
 @compute @workgroup_size(128)
@@ -139,7 +183,7 @@ fn open_columns(@builtin(global_invocation_id) id : vec3u) {
     let count = arrayLength(&columns);
     let sample = i % count;
     let col = columns[sample];
-    var result : bigint;
+    var result : Gold;
     if (config.span == 1024u) {
         // At most 256 branches per 1024 positions fit in the original
         // K-element message space for each row.
@@ -149,8 +193,16 @@ fn open_columns(@builtin(global_invocation_id) id : vec3u) {
         let j = 2u * (i - sample) + sample;
         result = selected(partial[j], partial[j + count], col, config.span / 2u);
     }
-    if (config.span == config.n) {
-        result = bn254fr_reduce(bn254fr_reduce_2p(result));
-    }
     compact[i] = result;
+}
+
+// Full-codeword fallback for callers requesting over 256 columns. Use 256
+// lanes to keep even a full 64 MiB tile within the X workgroup limit.
+@compute @workgroup_size(256)
+fn gather(@builtin(global_invocation_id) id : vec3u) {
+    let count = arrayLength(&sums);
+    if (id.x >= count) { return; }
+    let samples = arrayLength(&columns);
+    let n = arrayLength(&codewords) / (count / samples);
+    sums[id.x] = codewords[(id.x / samples) * n + columns[id.x % samples]];
 }

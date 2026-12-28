@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <zkp/batch/encoding.hpp>
 #include <zkp/rv/field.hpp>
 
 #include <algorithm>
@@ -10,12 +9,11 @@
 #include <random>
 #include <string_view>
 
-using ligero::vm::zkp::batch::Encoding;
-using ligero::vm::zkp::bn254_gmp;
 using ligero::vm::zkp::rv::Codec;
 using ligero::vm::zkp::rv::F;
 using ligero::vm::zkp::rv::batch_inverse;
 using Row = std::vector<F>;
+static const mpz_class p("18446744069414584321");
 
 static void check(bool ok, const char* why) {
     if (!ok) throw std::runtime_error(why);
@@ -32,8 +30,7 @@ static void reject(auto action) {
 }
 
 static void arithmetic(gmp_randclass& rng) {
-    const auto& p = bn254_gmp::modulus;
-    const mpz_class radix = (mpz_class(1) << 256) % p;
+    check(F(F::modulus).zero() && F(UINT64_MAX) == F(0xfffffffe), "Word reduction failed");
     auto compare = [&](const mpz_class& x, const mpz_class& y) {
         F a = F::from_mpz(x), b = F::from_mpz(y);
         check(a.valid() && a.to_mpz() == x, "GMP conversion failed");
@@ -41,20 +38,23 @@ static void arithmetic(gmp_randclass& rng) {
         check((a - b).to_mpz() == (x + p - y) % p, "Subtraction failed");
         check((-a).to_mpz() == (p - x) % p, "Negation failed");
         check((a * b).to_mpz() == (x * y) % p, "Multiplication failed");
-        check(a.scaled().to_mpz() == (x * radix) % p, "Scaling failed");
-        check(F::mont(a.scaled(), b) == a * b, "Montgomery multiplication failed");
-        if (!a.zero()) check(a.inv() * a == 1, "Inversion failed");
+        if (!a.zero()) {
+            mpz_class inverse;
+            mpz_invert(inverse.get_mpz_t(), x.get_mpz_t(), p.get_mpz_t());
+            check(a.inv().to_mpz() == inverse, "Inversion failed");
+        }
     };
     std::vector<mpz_class> edge{0, 1, p - 1, p - 2};
-    for (int bit : {64, 128, 192}) {
+    for (int bit : {1, 16, 31, 32, 33, 48, 63}) {
         const mpz_class x = mpz_class(1) << bit;
-        edge.insert(edge.end(), {x, x - 1, p - x});
+        edge.insert(edge.end(), {x, x - 1, x + 1, p - x, p - x - 1});
     }
     for (const auto& x : edge)
         for (const auto& y : edge) compare(x, y);
-    for (int i = 0; i < 5000; ++i) compare(rng.get_z_range(p), rng.get_z_range(p));
+    for (int i = 0; i < 20000; ++i) compare(rng.get_z_range(p), rng.get_z_range(p));
     reject<std::invalid_argument>([&] { F::from_mpz(-1); });
     reject<std::invalid_argument>([&] { F::from_mpz(p); });
+    reject<std::invalid_argument>([&] { F::from_mpz(mpz_class(1) << 64); });
     reject<std::domain_error>([] { F{}.inv(); });
 
     for (size_t n : {0, 1, 2, 71, 1024}) {
@@ -70,31 +70,79 @@ static void arithmetic(gmp_randclass& rng) {
     check(values == Row{1, 2, 0, 3}, "Failed batch inversion modified input");
 }
 
+// Independent GMP reference. Evaluate randomly chosen coefficients at the
+// message and coset points, without the codec's inverse or bit reversal.
+static mpz_class root_of_order(size_t n) {
+    const mpz_class generator = 7, exponent = (p - 1) / n;
+    mpz_class w;
+    mpz_powm(w.get_mpz_t(), generator.get_mpz_t(), exponent.get_mpz_t(), p.get_mpz_t());
+    return w;
+}
+
+static void evaluate(std::vector<mpz_class>& values, const mpz_class& root) {
+    const size_t half = values.size() / 2;
+    if (!half) return;
+    std::vector<mpz_class> evens(half), odds(half);
+    for (size_t i = 0; i < half; ++i) {
+        evens[i] = values[2 * i];
+        odds[i] = values[2 * i + 1];
+    }
+    const mpz_class next = root * root % p;
+    evaluate(evens, next);
+    evaluate(odds, next);
+    mpz_class factor = 1;
+    for (size_t i = 0; i < half; ++i) {
+        const mpz_class y = factor * odds[i] % p;
+        values[i] = (evens[i] + y) % p;
+        values[i + half] = (evens[i] + p - y) % p;
+        factor = factor * root % p;
+    }
+}
+
 static void transforms(size_t k, gmp_randclass& rng) {
     const Codec codec(k);
-    const Encoding gmp(k);
     const auto factors = codec.gpu_factors();
-    const auto native = gmp.montgomery_factors(k);
-    check(factors.size() == native.size(), "WebGPU factor count differs");
-    for (size_t i = 0; i < factors.size(); ++i)
-        check(factors[i].to_mpz() == native[i], "WebGPU factor differs from GMP");
+    size_t position = 0;
+    auto verify_factors = [&](size_t count, const mpz_class& base, mpz_class start = 1) {
+        for (size_t i = 0; i < count; ++i) {
+            check(factors.at(position++).to_mpz() == start, "WebGPU factor differs from GMP");
+            start = start * base % p;
+        }
+    };
+    mpz_class inverse_root, inverse_k, size = k;
+    mpz_invert(inverse_root.get_mpz_t(), root_of_order(k).get_mpz_t(), p.get_mpz_t());
+    mpz_invert(inverse_k.get_mpz_t(), size.get_mpz_t(), p.get_mpz_t());
+    verify_factors(k / 2, inverse_root);
+    verify_factors(2 * k, root_of_order(4 * k));
+    mpz_class scale = inverse_k;
+    for (size_t i = 0; i < k; ++i) {
+        size_t reversed = 0;
+        for (size_t bit = 1; bit < k; bit <<= 1)
+            reversed = 2 * reversed + ((i & bit) != 0);
+        check(factors.at(position + reversed).to_mpz() == scale, "WebGPU shift differs from GMP");
+        scale = scale * 7 % p;
+    }
+    position += k;
+    check(factors.size() == position, "WebGPU factor count differs");
     for (const size_t m : {k, 2 * k}) {
         Row message(m), encoded(4 * k), decoded(k);
-        std::vector<mpz_class> expected;
-        for (auto& x : message) {
-            expected.push_back(rng.get_z_range(bn254_gmp::modulus));
-            x = F::from_mpz(expected.back());
+        std::vector<mpz_class> input(m), expected(4 * k);
+        mpz_class shift = 1;
+        for (size_t i = 0; i < m; ++i) {
+            input[i] = rng.get_z_range(p);
+            expected[i] = input[i] * shift % p;
+            shift = shift * 7 % p;
         }
-        gmp.encode(expected);
+        evaluate(input, root_of_order(m));
+        evaluate(expected, root_of_order(4 * k));
+        for (size_t i = 0; i < m; ++i) message[i] = F::from_mpz(input[i]);
         codec.encode(message, encoded);
         for (size_t i = 0; i < encoded.size(); ++i)
             check(encoded[i].to_mpz() == expected[i], "Encoding differs from GMP");
 
-        gmp.decode(expected, m);
         codec.decode(encoded, decoded, m);
         for (size_t i = 0; i < k; ++i)
-            check(decoded[i].to_mpz() == expected[i] && decoded[i] == message[i * (m / k)],
-                  "Decoded evaluations differ");
+            check(decoded[i] == message[i * (m / k)], "Decoded evaluations differ");
         if (m == 2 * k)
             reject<std::runtime_error>([&] { codec.decode(encoded, decoded, k); });
         encoded.back() += 1;
@@ -117,10 +165,7 @@ static void openings(size_t k, bool benchmark = false) {
     Codec codec(k);
     std::mt19937_64 rng(98765);
     Row message(k), code(4 * k);
-    for (auto& x : message) {
-        for (auto& word : x.limb) word = rng();
-        x.limb[3] >>= 3;
-    }
+    for (auto& x : message) x = F(rng());
     message.front() = 0;
     message.back() = -F(1);
     std::vector<size_t> columns(code.size());
@@ -191,7 +236,8 @@ int main(int argc, char** argv) {
     reject<std::invalid_argument>([&] { codec.decode(message, message, 4); });
     F invalid = -F{1};
     ++invalid.limb[0];
-    check(!invalid.valid() && invalid.to_mpz() == bn254_gmp::modulus, "p accepted");
+    check(!invalid.valid() && invalid.to_mpz() == p, "p accepted");
+    reject<std::invalid_argument>([&] { invalid.inv(); });
     message.back() = invalid;
     encoded.back() = invalid;
     reject<std::invalid_argument>([&] { codec.encode(message, encoded); });

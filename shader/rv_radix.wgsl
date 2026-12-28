@@ -56,14 +56,8 @@ fn fused_forward(group : vec3u, i : u32, radix : u32) {
     }
     let index = j + (i / c) * h + i % c;
     let last = forward_butterfly(tile[i], tile[i + threads], index, (radix / 2u) * h);
-    var x = last.lo;
-    var y = last.hi;
-    if (h * radix == cfg.n) {
-        x = bn254fr_reduce(bn254fr_reduce_2p(x));
-        y = bn254fr_reduce(bn254fr_reduce_2p(y));
-    }
-    dst_rows[a] = x;
-    dst_rows[b] = y;
+    dst_rows[a] = last.lo;
+    dst_rows[b] = last.hi;
 }
 
 @compute @workgroup_size(threads)

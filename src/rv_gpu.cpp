@@ -16,7 +16,8 @@ namespace ligero::vm::zkp::rv {
 namespace {
 using namespace wgpu;
 constexpr size_t cell = sizeof(F);
-static_assert(cell == sizeof(batch::Digest) && cell == 32);
+constexpr size_t digest_size = sizeof(batch::Digest);
+static_assert(cell == 8 && digest_size == 32 && test_repetitions == 2 && batch::samples == 192);
 constexpr size_t max_encoded = 64u << 20;
 constexpr size_t max_raw = max_encoded / 4;
 constexpr size_t max_cached = 128u << 20;
@@ -48,12 +49,12 @@ struct GPU::Impl {
     Device device;
     Queue queue;
     const uint32_t k, n, tile;
-    const size_t row_bytes;
+    const size_t row_bytes, digest_bytes;
     Buffer input, encoded, aggregate, readback, roots;
     std::vector<Dispatch> transform;
     size_t opening_prefix = 0;
     std::vector<Buffer> opening_configs;
-    ComputePipeline hash, pair, gather, open_columns, evaluate, grouped, products, reciprocals;
+    ComputePipeline hash, pair, gather, open_columns, evaluate, grouped, invert_stripes, prepare_aux;
 
     struct Coefficients {
         const F* start;
@@ -62,6 +63,8 @@ struct GPU::Impl {
     };
     std::vector<Coefficients> cache;
     size_t cached = 0, pending = 0, submissions = 0;
+    // Deferred openings occupy a contiguous prefix of the readback buffer.
+    size_t opening_bytes = 0;
     bool accumulating = false;
     // At most 13 digest buffers for a chunk of 8192 leaf tiles. The
     // final carry reuses a consumed buffer, including at the root.
@@ -119,9 +122,9 @@ struct GPU::Impl {
             tile / 2 > limits.maxComputeInvocationsPerWorkgroup ||
             tile / 2 > limits.maxComputeWorkgroupSizeX ||
             max_encoded / row_bytes > limits.maxComputeWorkgroupsPerDimension ||
-            groups(max_encoded / cell) > limits.maxComputeWorkgroupsPerDimension ||
-            max_encoded > limits.maxStorageBufferBindingSize ||
-            max_encoded > limits.maxBufferSize)
+            max_encoded / cell / 256 > limits.maxComputeWorkgroupsPerDimension ||
+            2 * max_encoded > limits.maxStorageBufferBindingSize ||
+            2 * max_encoded > limits.maxBufferSize)
             throw std::runtime_error("RV tile exceeds WebGPU device limits");
     }
 
@@ -139,8 +142,8 @@ struct GPU::Impl {
         return b;
     }
 
-    // Limit both the byte count and queue depth for asynchronous commitments and tests.
-    // All other operations drain the queue when reading back their results.
+    // Limit both byte count and queue depth for queued commitments, tests
+    // and openings. Draining leaves any staged opening prefix intact.
     void drain() {
         if (!submissions) return;
         bool done = false;
@@ -151,9 +154,12 @@ struct GPU::Impl {
         pending = submissions = 0;
     }
 
-    void read(const CommandEncoder& cmd, const Buffer& from, void* dest, size_t length) {
+    void read(const CommandEncoder& cmd, const Buffer& from, void* dest, size_t bytes,
+              size_t prefix = 0) {
+        if (prefix != opening_bytes) throw std::logic_error("Unfinished opening batch");
+        const size_t length = prefix + bytes;
         auto src = length <= max_raw ? readback : buffer(length, staging);
-        cmd.CopyBufferToBuffer(from, 0, src, 0, length);
+        cmd.CopyBufferToBuffer(from, 0, src, prefix, bytes);
         submit(cmd);
         bool ok = false;
         wait(src.MapAsync(MapMode::Read, 0, length, wait_only,
@@ -161,7 +167,7 @@ struct GPU::Impl {
         if (!ok) throw std::runtime_error("WebGPU readback failed");
         std::memcpy(dest, src.GetConstMappedRange(0, length), length);
         src.Unmap();
-        pending = submissions = 0;
+        pending = submissions = opening_bytes = 0;
     }
 
     void submit(const CommandEncoder& command) {
@@ -199,7 +205,7 @@ struct GPU::Impl {
     }
 
     void init_ntt(NttVariant mode) {
-        const auto module = shader(tile == 256 ? "batch_ntt.wgsl" : "rv_ntt512.wgsl");
+        const auto module = shader(tile == 256 ? "rv_ntt256.wgsl" : "rv_ntt512.wgsl");
         using enum BufferBindingType;
         const BufferBindingType types[] = {Storage, Storage, ReadOnlyStorage, Uniform};
         BindGroupLayoutEntry entries[4];
@@ -217,9 +223,7 @@ struct GPU::Impl {
         const uint32_t max_radix = mode == NttVariant::radix8 ? 8 :
                                    mode == NttVariant::radix4 ? 4 : 2;
 
-        batch::Words factors;
-        batch::append(factors, batch::Encoding(k).montgomery_factors(k));
-        roots = upload<uint32_t>(factors);
+        roots = upload<F>(Codec(k).gpu_factors());
         // The row count only controls dispatch Y. Reuse this plan for all
         // tile heights, including a short final tile.
         auto pass = [&](const char* entry, uint32_t length, uint32_t h) {
@@ -264,7 +268,8 @@ struct GPU::Impl {
     }
 
     Impl(size_t packing, NttVariant mode)
-        : k(packing), n(4 * k), tile(mode == NttVariant::base ? 256 : 512), row_bytes(cell * n) {
+        : k(packing), n(4 * k), tile(mode == NttVariant::base ? 256 : 512),
+          row_bytes(cell * n), digest_bytes(digest_size * n) {
         if (packing < tile) throw std::invalid_argument("NTT tile exceeds packing");
         if (packing < 256 || packing > 131072 || !std::has_single_bit(packing))
             throw std::invalid_argument("WebGPU packing must be a power of two in [256,131072]");
@@ -272,18 +277,18 @@ struct GPU::Impl {
         input = buffer(max_raw);
         encoded = buffer(max_encoded);
         readback = buffer(max_raw, staging);
-        aggregate = buffer(3 * row_bytes);
+        aggregate = buffer(test_rows * row_bytes);
         init_ntt(mode);
-        auto sha = shader("batch_sha256.wgsl");
-        hash = pipeline(sha, "hash_witness");
+        auto sha = shader("rv_sha256.wgsl");
+        hash = pipeline(sha, "hash_goldilocks");
         pair = pipeline(sha, "hash_pair");
-        gather = pipeline(shader("batch_tests.wgsl"), "gather");
         auto module = shader("rv_tests.wgsl");
+        gather = pipeline(module, "gather");
         open_columns = pipeline(module, "open_columns");
         evaluate = pipeline(module, "evaluate");
         grouped = pipeline(module, "evaluate_grouped");
-        products = pipeline(module, "products");
-        reciprocals = pipeline(module, "reciprocals");
+        invert_stripes = pipeline(module, "invert_stripes");
+        prepare_aux = pipeline(module, "prepare_aux");
     }
 
     uint32_t rows(std::span<const F> raw) const {
@@ -292,8 +297,20 @@ struct GPU::Impl {
         return raw.size() / k;
     }
 
-    void encode(const ComputePassEncoder& pass, std::span<const F> raw, bool opening = false) {
+    void encode(const ComputePassEncoder& pass, std::span<const F> raw, bool auxiliary,
+                bool opening = false) {
+        if (auxiliary && raw.size() % (3 * k))
+            throw std::invalid_argument("Expected complete auxiliary triples");
         queue.WriteBuffer(input, 0, raw.data(), raw.size_bytes());
+        if (auxiliary) {
+            // Prepare Y directly in the NTT input, reusing the encoded buffer
+            // for prefix products and the existing K,N uniform.
+            auto group = bind(prepare_aux.GetBindGroupLayout(0), {
+                {.binding = 4, .buffer = input, .size = raw.size_bytes()},
+                {.binding = 5, .buffer = encoded, .size = raw.size_bytes()},
+                {.binding = 11, .buffer = opening_configs.front()}});
+            Dispatch{prepare_aux, group, groups(raw.size() / (3 * 32))}.run(pass);
+        }
         const size_t end = opening ? opening_prefix : transform.size();
         for (size_t i = 0; i < end; ++i) transform[i].run(pass, raw.size() / k);
     }
@@ -301,30 +318,30 @@ struct GPU::Impl {
     // Reuse encoding scratch for two adjacent digest arrays. The newest
     // (right) digest always lives in input, which also receives the result.
     void merge(const CommandEncoder& cmd, const Buffer& left) {
-        cmd.CopyBufferToBuffer(left, 0, encoded, 0, row_bytes);
-        cmd.CopyBufferToBuffer(input, 0, encoded, row_bytes, row_bytes);
+        cmd.CopyBufferToBuffer(left, 0, encoded, 0, digest_bytes);
+        cmd.CopyBufferToBuffer(input, 0, encoded, digest_bytes, digest_bytes);
         auto pass = cmd.BeginComputePass();
         auto group = bind(pair.GetBindGroupLayout(0), {
-            {.binding = 0, .buffer = encoded, .size = 2 * row_bytes},
-            {.binding = 1, .buffer = input, .size = row_bytes}});
+            {.binding = 0, .buffer = encoded, .size = 2 * digest_bytes},
+            {.binding = 1, .buffer = input, .size = digest_bytes}});
         Dispatch{pair, group, groups(n)}.run(pass);
         pass.End();
     }
 
-    void push(std::span<const F> tile, bool is_encoded) {
+    void push(std::span<const F> tile, bool is_encoded, bool auxiliary) {
         if (accumulating || tiles >= GPU::commitment_chunk)
             throw std::logic_error("Invalid commitment state");
-        if (is_encoded && tile.size() != 3 * n)
-            throw std::invalid_argument("Expected three encoded masks");
-        const auto count = is_encoded ? 3u : rows(tile);
+        if (is_encoded && (auxiliary || tile.size() != test_rows * n))
+            throw std::invalid_argument("Expected six encoded masks");
+        const auto count = is_encoded ? test_rows : rows(tile);
         if (pending + tile.size_bytes() > window || submissions >= 16) drain();
         auto cmd = device.CreateCommandEncoder();
         auto pass = cmd.BeginComputePass();
         if (is_encoded) queue.WriteBuffer(encoded, 0, tile.data(), tile.size_bytes());
-        else encode(pass, tile);
+        else encode(pass, tile, auxiliary);
         auto group = bind(hash.GetBindGroupLayout(0), {
             {.binding = 0, .buffer = encoded, .size = count * row_bytes},
-            {.binding = 1, .buffer = input, .size = row_bytes}});
+            {.binding = 1, .buffer = input, .size = digest_bytes}});
         Dispatch{hash, group, groups(n)}.run(pass);
         pass.End();
         size_t level = 0;
@@ -334,12 +351,12 @@ struct GPU::Impl {
         }
         if (level == levels.size()) levels.emplace_back();
         if (spare.empty()) {
-            levels[level] = buffer(row_bytes, BufferUsage::CopySrc | BufferUsage::CopyDst);
+            levels[level] = buffer(digest_bytes, BufferUsage::CopySrc | BufferUsage::CopyDst);
         } else {
             levels[level] = std::move(spare.back());
             spare.pop_back();
         }
-        cmd.CopyBufferToBuffer(input, 0, levels[level], 0, row_bytes);
+        cmd.CopyBufferToBuffer(input, 0, levels[level], 0, digest_bytes);
         submit(cmd);
         pending += tile.size_bytes();
         ++submissions;
@@ -352,19 +369,20 @@ struct GPU::Impl {
         bool first = true;
         for (const auto& left : levels) {
             if (!left) continue;
-            if (first) cmd.CopyBufferToBuffer(left, 0, input, 0, row_bytes);
+            if (first) cmd.CopyBufferToBuffer(left, 0, input, 0, digest_bytes);
             else merge(cmd, left);
             first = false;
         }
         batch::Digests leaves(n);
-        read(cmd, input, leaves.data(), row_bytes);
+        read(cmd, input, leaves.data(), digest_bytes);
         levels.clear();
         spare.clear();
         tiles = 0;
         return leaves;
     }
 
-    std::vector<F> open(std::span<const F> raw, std::span<const size_t> indices) {
+    std::vector<F> open(std::span<const F> raw, std::span<const size_t> indices,
+                        bool auxiliary, bool defer) {
         const auto count = rows(raw);
         if (indices.empty() || indices.size() > n)
             throw std::invalid_argument("Invalid RV sample count");
@@ -373,18 +391,22 @@ struct GPU::Impl {
             if (i >= n) throw std::invalid_argument("Invalid RV column");
             columns.push_back(i);
         }
+        const auto cells_out = count * columns.size();
+        const auto bytes = cell * cells_out;
+        if ((defer || opening_bytes) && bytes > max_raw - opening_bytes)
+            throw std::invalid_argument("Opening batch exceeds readback capacity");
+        const size_t upload_bytes = raw.size_bytes() + columns.size() * sizeof(uint32_t);
+        if (pending + upload_bytes > window || submissions >= 16) drain();
         auto ids = upload<uint32_t>(columns);
-        std::vector<F> result(count * columns.size());
-        const auto bytes = cell * result.size();
         auto cmd = device.CreateCommandEncoder();
         auto pass = cmd.BeginComputePass();
         Buffer out;
         if (indices.size() <= 256) {
             // Drop unselected NTT branches after the 512-point stage.
-            encode(pass, raw, true);
+            encode(pass, raw, auxiliary, true);
             out = encoded;
             auto scratch = input;
-            size_t cells = result.size() * (n / 1024);
+            size_t cells = cells_out * (n / 1024);
             for (const auto& cfg : opening_configs) {
                 auto group = bind(open_columns.GetBindGroupLayout(0), {
                     {.binding = 7, .buffer = out},
@@ -397,60 +419,57 @@ struct GPU::Impl {
                 cells /= 2;
             }
         } else {
-            encode(pass, raw);
+            encode(pass, raw, auxiliary);
             out = bytes <= max_raw ? input : buffer(bytes);
             auto group = bind(gather.GetBindGroupLayout(0), {
                 {.binding = 0, .buffer = out, .size = bytes},
                 {.binding = 1, .buffer = encoded, .size = count * row_bytes},
-                {.binding = 4, .buffer = ids}});
-            Dispatch{gather, group, groups(result.size())}.run(pass);
+                {.binding = 10, .buffer = ids}});
+            Dispatch{gather, group, uint32_t((cells_out + 255) / 256)}.run(pass);
         }
         pass.End();
-        read(cmd, out, result.data(), bytes);
+        if (defer) {
+            cmd.CopyBufferToBuffer(out, 0, readback, opening_bytes, bytes);
+            submit(cmd);
+            opening_bytes += bytes;
+            pending += upload_bytes;
+            ++submissions;
+            return {};
+        }
+        // Queue order preserves the previous tiles. A single map now
+        // delivers all sampled rows in the order required by the proof.
+        std::vector<F> result(opening_bytes / cell + cells_out);
+        read(cmd, out, result.data(), bytes, opening_bytes);
         return result;
     }
 
     void invert_tile(std::span<F> values) {
-        // One stripe per lane. Reuse both NTT buffers as inversion scratch.
-        std::vector<F> lanes((values.size() + 31) / 32);
-        auto totals = buffer(lanes.size() * cell);
-        auto run = [&](const ComputePipeline& kernel, const Buffer& output,
-                       std::span<F> dest) {
-            auto group = bind(kernel.GetBindGroupLayout(0), {
-                {.binding = 4, .buffer = input, .size = values.size_bytes()},
-                {.binding = 5, .buffer = encoded, .size = values.size_bytes()},
-                {.binding = 6, .buffer = totals}});
-            auto cmd = device.CreateCommandEncoder();
-            auto pass = cmd.BeginComputePass();
-            Dispatch{kernel, group, groups(lanes.size())}.run(pass);
-            pass.End();
-            read(cmd, output, dest.data(), dest.size_bytes());
-        };
+        // One stripe per lane. The GPU inverts each stripe product itself.
         queue.WriteBuffer(input, 0, values.data(), values.size_bytes());
-        run(products, totals, lanes);
-        batch_inverse(lanes);
-        queue.WriteBuffer(totals, 0, lanes.data(), lanes.size() * cell);
-        run(reciprocals, input, values);
+        auto group = bind(invert_stripes.GetBindGroupLayout(0), {
+            {.binding = 4, .buffer = input, .size = values.size_bytes()},
+            {.binding = 5, .buffer = encoded, .size = values.size_bytes()}});
+        auto cmd = device.CreateCommandEncoder();
+        auto pass = cmd.BeginComputePass();
+        Dispatch{invert_stripes, group, groups((values.size() + 31) / 32)}.run(pass);
+        pass.End();
+        read(cmd, input, values.data(), values.size_bytes());
     }
 
     void test(std::span<const F> raw, std::span<const F> coeff,
               std::span<const F> code, std::span<const F> linear,
-              std::span<const F> quad) {
+              std::span<const F> quad, bool auxiliary) {
         if (!accumulating) throw std::logic_error("Call reset_tests before test");
         const auto count = rows(raw);
-        if (code.size() != count || linear.size() != count || quad.size() > count / 3 ||
-            coeff.size() != count * n)
+        if (code.size() != test_repetitions * count || linear.size() != code.size() ||
+            quad.size() % test_repetitions || quad.size() / test_repetitions > count / 3 ||
+            coeff.size() != code.size() * n)
             throw std::invalid_argument("Invalid RV test tile dimensions");
 
         std::vector<F> weights;
-        weights.reserve(2 * count + 2 * quad.size());
-        for (auto w : code) weights.push_back(w.scaled());
-        for (auto w : linear) weights.push_back(w.scaled().scaled());
-        for (auto w : quad) {
-            auto wr = w.scaled();
-            weights.push_back(wr.scaled());
-            weights.push_back(wr);
-        }
+        weights.reserve(2 * code.size() + quad.size());
+        for (auto part : {code, linear, quad})
+            weights.insert(weights.end(), part.begin(), part.end());
         Buffer coefficients;
         for (const auto& entry : cache) {
             if (entry.start == coeff.data() && entry.bytes == coeff.size_bytes()) {
@@ -472,18 +491,19 @@ struct GPU::Impl {
 
         auto factors = upload<F>(weights);
         bool shared = count > 2;
-        for (size_t r = 2; r < count && shared; ++r)
-            shared = linear[r] == linear[r % 3 == 1 ? 1 : 0];
+        for (size_t off = 0; off < linear.size() && shared; off += count)
+            for (size_t r = 2; r < count && shared; ++r)
+                shared = linear[off + r] == linear[off + (r % 3 == 1 ? 1 : 0)];
         const auto& kernel = shared ? grouped : evaluate;
         auto cmd = device.CreateCommandEncoder();
         auto pass = cmd.BeginComputePass();
-        encode(pass, raw);
+        encode(pass, raw, auxiliary);
         auto group = bind(kernel.GetBindGroupLayout(0), {
             {.binding = 0, .buffer = aggregate},
             {.binding = 1, .buffer = encoded, .size = count * row_bytes},
             {.binding = 2, .buffer = coefficients},
             {.binding = 3, .buffer = factors}});
-        Dispatch{kernel, group, groups(n)}.run(pass);
+        Dispatch{kernel, group, groups(n)}.run(pass, test_repetitions);
         pass.End();
         submit(cmd);
         pending += bytes;
@@ -502,7 +522,7 @@ struct GPU::Impl {
 
     std::vector<F> finish() {
         if (!accumulating) throw std::logic_error("Call reset_tests before finish_tests");
-        std::vector<F> result(3 * n);
+        std::vector<F> result(test_rows * n);
         read(device.CreateCommandEncoder(), aggregate, result.data(), result.size() * cell);
         cache.clear();
         cached = 0;
@@ -516,7 +536,9 @@ size_t GPU::ntt_dispatches() const { return impl_->transform.size(); }
 size_t GPU::opening_prefix() const { return impl_->opening_prefix; }
 GPU::~GPU() = default;
 const std::string& GPU::adapter() const { return impl_->name; }
-void GPU::push(std::span<const F> tile, bool encoded) { impl_->push(tile, encoded); }
+void GPU::push(std::span<const F> tile, bool encoded, bool auxiliary) {
+    impl_->push(tile, encoded, auxiliary);
+}
 batch::Digests GPU::finish_commit() { return impl_->finish_commit(); }
 batch::Digests GPU::commit(std::span<const F> raw) {
     if (impl_->tiles) throw std::logic_error("Unfinished commitment");
@@ -524,15 +546,16 @@ batch::Digests GPU::commit(std::span<const F> raw) {
     return finish_commit();
 }
 
-std::vector<F> GPU::gather(std::span<const F> raw, std::span<const size_t> indices) {
-    return impl_->open(raw, indices);
+std::vector<F> GPU::gather(std::span<const F> raw, std::span<const size_t> indices,
+                           bool auxiliary, bool defer) {
+    return impl_->open(raw, indices, auxiliary, defer);
 }
 
 void GPU::invert(std::span<F> values) {
     // Reject invalid denominators before overwriting an earlier tile.
     for (const auto& value : values) {
-        if (!value.valid()) throw std::invalid_argument("Noncanonical BN254 scalar");
-        if (value.zero()) throw std::domain_error("Cannot invert zero in BN254");
+        if (!value.valid()) throw std::invalid_argument("Noncanonical Goldilocks element");
+        if (value.zero()) throw std::domain_error("Cannot invert zero in Goldilocks");
     }
     while (!values.empty()) {
         auto tile = values.first(std::min(values.size(), max_raw / cell));
@@ -544,8 +567,8 @@ void GPU::invert(std::span<F> values) {
 void GPU::reset_tests() { impl_->reset(); }
 
 void GPU::test(std::span<const F> raw, std::span<const F> coeff,
-               std::span<const F> code, std::span<const F> linear, std::span<const F> quad) {
-    impl_->test(raw, coeff, code, linear, quad);
+               std::span<const F> code, std::span<const F> linear, std::span<const F> quad, bool auxiliary) {
+    impl_->test(raw, coeff, code, linear, quad, auxiliary);
 }
 
 std::vector<F> GPU::finish_tests() { return impl_->finish(); }

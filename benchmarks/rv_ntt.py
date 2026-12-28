@@ -87,11 +87,15 @@ def chrome(folder, mode, args):
     check(gpu["timestamps"] and gpu["invalidTimestamps"] == 0, "incomplete GPU timing")
     dispatch = gpu["nttDispatches"], gpu["openingPrefix"]
     peaks = data["peakFootprint"], data["peakRSS"]
+    check(0 < gpu["gatherReadbacks"] < gpu["calls"]["gather"], "expected batched openings")
     durations = gpu["gpuMs"]
     times = dict(gpu_compute_s=round(sum(durations.values())/1000, 6),
                  gpu_ntt_s=round(sum(durations[k] for k in ("commit.ntt", "tests.ntt",
                      "tests.coeffNtt", "gather.ntt", "gather.pruned"))/1000, 6),
-                 gpu_buffers=gpu["peakGPUBufferBytes"], samples=data["samples"])
+                 gpu_buffers=gpu["peakGPUBufferBytes"], samples=data["samples"],
+                 gpu_aux_s=round(durations["aux.prepare"]/1000, 6),
+                 upload_bytes=gpu["bytesUploaded"], readback_bytes=gpu["bytesDownloaded"],
+                 gather_readbacks=gpu["gatherReadbacks"])
     return (data["metrics"], WEB / (name+".rv"), dispatch, peaks,
             data["browserWall"], data["nativeVerifyWall"], times)
 
@@ -114,14 +118,17 @@ def measure(folder, backend, mode, steps, args, shape):
     check(int(stats["bytes"]) == size and 0 <= siblings <= 2*192*19*32 and
           siblings % 64 == 0, "unexpected proof length")
     passes = sum(float(stats[k]) for k in PASSES)
-    row = dict(backend=backend, ntt=mode, steps=steps, packing=131072, block=3964,
+    row = dict(backend=backend, field=shape["field"], ntt=mode, steps=steps,
+               test_repetitions=int(shape["test_repetitions"]),
+               lookup_repetitions=int(shape["lookup_repetitions"]), packing=131072, block=3964,
                limb=8, range_limb=13, workers=8, window=int(stats["window"]),
                dispatches=dispatch[0], opening_prefix=dispatch[1])
     for field in ("preprocess", "emulate", *PASSES):
         row[field] = float(stats[field])
     row.update(passes_s=round(passes, 6), ips=round(steps/passes, 2), wall_s=round(wall, 6),
                verify_s=round(verify_time, 6), proof_bytes=size, footprint=peaks[0], rss=peaks[1],
-               gpu_compute_s="", gpu_ntt_s="", gpu_buffers="", samples="",
+               gpu_compute_s="", gpu_ntt_s="", gpu_buffers="", samples="", gpu_aux_s="", upload_bytes="", readback_bytes="",
+               gather_readbacks="",
                clock_gap_s=round(clock_gap, 3), verified=True)
     row.update(times)
     (folder / f"{backend}-{mode}.json").write_text(json.dumps(row, indent=2)+"\n")
@@ -144,6 +151,8 @@ def main():
     run([CPU, "fixture", *args])
     args.extend(PARAMS)
     shape = fields(run([CPU, "describe", *args]))
+    check(shape["field"] == "goldilocks" and
+          shape["test_repetitions"] == shape["lookup_repetitions"] == "2", "wrong field or tests")
     check(int(shape["template_bytes"]) <= 256 << 20 and
           int(shape["checkpoint_bytes"]) <= 192 << 20, "oversized job")
     rows = []

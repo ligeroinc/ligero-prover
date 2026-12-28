@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+// Reuse the SHA-256 compression function and the pair domain unchanged.
+@BATCH_SHA256@
+
+fn read_gold(i: u32) -> vec2u {
+    return vec2u(swap_bytes(input_words[2u * i]), swap_bytes(input_words[2u * i + 1u]));
+}
+
+// Each field element contributes 8 bytes. The final partial block can
+// contain seven elements, in which case SHA padding spills into a new block.
+@compute @workgroup_size(128)
+fn hash_goldilocks(@builtin(global_invocation_id) id: vec3u) {
+    let i = id.x;
+    let n = arrayLength(&output_words) / 8u;
+    if (i >= n) { return; }
+    let rows = arrayLength(&input_words) / (2u * n);
+    var s = IV;
+    var r = 0u;
+    for (; r + 8u <= rows; r += 8u) {
+        let base = i + r * n;
+        s = compress(s, vec4u(read_gold(base), read_gold(base + n)),
+                        vec4u(read_gold(base + 2u*n), read_gold(base + 3u*n)),
+                        vec4u(read_gold(base + 4u*n), read_gold(base + 5u*n)),
+                        vec4u(read_gold(base + 6u*n), read_gold(base + 7u*n)));
+    }
+    var tail: array<vec2u, 8>;
+    let extra = rows - r;
+    for (var j = 0u; j < extra; j++) { tail[j] = read_gold(i + (r + j) * n); }
+    tail[extra] = vec2u(0x80000000u, 0u);
+    if (extra < 7u) { tail[7].y = rows * 64u; }
+    s = compress(s, vec4u(tail[0], tail[1]), vec4u(tail[2], tail[3]),
+                    vec4u(tail[4], tail[5]), vec4u(tail[6], tail[7]));
+    if (extra == 7u) { s = compress(s, ZERO, ZERO, ZERO, vec4u(0u, 0u, 0u, rows * 64u)); }
+    write_digest(i, s);
+}

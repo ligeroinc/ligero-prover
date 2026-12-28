@@ -2,8 +2,10 @@
 // Account for a single run of the same vector loop as riscv_batch fixture.
 // The public shapes determine storage. One streaming emulation counts live
 // ports, which can be disabled even though their query triples still exist.
+#include <zkp/rv/ntt.hpp>
 #include <zkp/rv/trace.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <charconv>
@@ -24,7 +26,10 @@ void check(bool ok, const char* why) {
 
 struct Cost {
     uint64_t wires, products, queries;
-    uint64_t fields() const { return wires + 3 * (products + queries); }
+    // A logical query contributes one triple per independent LogUp challenge.
+    uint64_t aux_triples() const { return lookup_repetitions * queries; }
+    uint64_t fields() const { return wires + 3 * (products + aux_triples()); }
+    uint64_t frame_bytes() const { return sizeof(F) * (1 + wires + 3*products + 2*aux_triples()); }
 };
 
 Cost cost(const Shape& s) { return {s.wires, s.products, s.queries.size()}; }
@@ -32,7 +37,7 @@ Cost cost(const Shape& s) { return {s.wires, s.products, s.queries.size()}; }
 void emit_cost(Cost c) {
     std::cout << "{\"wires\":" << c.wires << ",\"base_products\":" << c.products
               << ",\"base_fields\":" << c.wires + 3*c.products
-              << ",\"queries\":" << c.queries << ",\"aux_fields\":" << 3*c.queries
+              << ",\"queries\":" << c.queries << ",\"aux_fields\":" << 3*c.aux_triples()
               << ",\"fields\":" << c.fields() << '}';
 }
 
@@ -108,12 +113,16 @@ void report(uint32_t steps, uint32_t block, uint32_t k, uint32_t limb, uint32_t 
     const uint64_t fields = blocks*frame.fields() + state.fields() + tables;
     const uint64_t products = blocks*frame.products + state.products;
     const auto equations = [](const Shape& s) {
-        return s.ends.size() + s.bindings.size() + 2*s.queries.size();
+        return s.ends.size() + s.bindings.size() + 2*lookup_repetitions*s.queries.size();
     };
     const auto rows = [&](uint64_t n) { return (n + k-samples-1)/(k-samples); };
-    const uint64_t base = blocks*(rows(frame.wires) + 3*rows(frame.products))
-        + rows(state.wires) + 3*rows(state.products) + rows(tables);
-    const uint64_t aux = blocks*3*rows(frame.queries) + 3*rows(state.queries);
+    const auto base_rows = [&](Cost c) { return rows(c.wires) + 3*rows(c.products); };
+    const auto aux_rows = [&](Cost c) { return 3*rows(c.aux_triples()); };
+    const uint64_t base = blocks*base_rows(frame) + base_rows(state) + rows(tables);
+    const uint64_t aux = blocks*aux_rows(frame) + aux_rows(state);
+    const uint64_t template_bytes = test_repetitions * sizeof(F) * 4 * k *
+        std::max(base_rows(frame) + aux_rows(frame), base_rows(state) + aux_rows(state));
+    const uint64_t fixed_bytes = 80 + sizeof(F)*(test_rows*4*k + samples*(base + aux + test_rows));
     const uint64_t occupied = (base + aux) * k;
     const uint64_t random_tail = (base + aux) * samples;
 
@@ -148,17 +157,22 @@ void report(uint32_t steps, uint32_t block, uint32_t k, uint32_t limb, uint32_t 
         first = false;
     }
     std::cout << "\n  },\n  \"queries\":" << queries << ",\"enabled_queries\":" << queries - disabled
-              << ",\"fields\":" << fields << ",\"triples\":" << products + queries
+              << ",\"fields\":" << fields << ",\"triples\":" << products + lookup_repetitions*queries
               << ",\"equations\":" << blocks*equations(body.shape) + equations(endpoint)
               << ",\n  \"fields_per_retired\":" << double(fields)/steps
               << ",\"queries_per_retired\":" << double(queries)/steps
               << ",\"enabled_queries_per_retired\":" << double(queries-disabled)/steps
-              << ",\n  \"base_rows\":" << base+3 << ",\"aux_rows\":" << aux
+              << ",\n  \"base_rows\":" << base+test_rows << ",\"aux_rows\":" << aux
+              << ",\"field_bytes\":" << sizeof(F) << ",\"test_rows\":" << test_rows
+              << ",\"lookup_repetitions\":" << lookup_repetitions
+              << ",\"template_bytes\":" << template_bytes
+              << ",\"frame_bytes\":" << std::max(frame.frame_bytes(), state.frame_bytes())
+              << ",\"fixed_bytes\":" << fixed_bytes
               << ",\"message_fields_excluding_masks\":" << occupied
               << ",\"random_tail_fields\":" << random_tail
               << ",\"unused_fields\":" << occupied-random_tail-fields
-              << ",\"mask_input_fields\":" << 5ULL*k
-              << ",\"encoded_fields_per_full_pass\":" << 4*(base+aux+3)*k << "\n}\n";
+              << ",\"mask_input_fields\":" << test_repetitions*5ULL*k
+              << ",\"encoded_fields_per_full_pass\":" << 4*(base+aux+test_rows)*k << "\n}\n";
 }
 } // namespace
 

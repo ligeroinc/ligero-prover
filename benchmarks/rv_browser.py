@@ -71,7 +71,7 @@ def launch(opts, params, guest_args, proof):
     }
     for path in ASSETS.glob("*.js"):
         assets["/" + path.name] = path, "text/javascript"
-    for name in ("batch_ntt", "rv_ntt512", "batch_tests", "batch_sha256", "rv_tests"):
+    for name in ("rv_ntt256", "rv_ntt512", "rv_sha256", "rv_tests"):
         assets[f"/shader/{name}.wgsl"] = BASE / f"build/batch-gpu/shader/{name}.wgsl", "text/plain"
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -221,7 +221,17 @@ def main():
     data = launch(opt, params, args, proof)
     if opt.probe:
         return
-    if data["gpu"]["ntt"] != expected_ntt:
+    gpu = data["gpu"]
+    if (gpu["field"], gpu["cellBytes"], gpu["testRepetitions"]) != ("goldilocks", 8, 2):
+        raise RuntimeError("browser used a different field or test count")
+    # Each auxiliary tile is regenerated on-device for its commitment,
+    # for the two tests together, and for openings.
+    tiles = gpu["auxiliaryTiles"]
+    if not tiles or tiles % 3 or gpu["calls"].get("invert"):
+        raise RuntimeError("unexpected auxiliary generation or reciprocal readback")
+    if gpu["timestamps"] and gpu["gpuPasses"].get("aux.prepare") != tiles:
+        raise RuntimeError("missing auxiliary GPU timing")
+    if gpu["ntt"] != expected_ntt:
         raise RuntimeError("browser used a different NTT")
     for field in ("queries", "fields", "triples", "base_rows", "aux_rows"):
         if int(data["metrics"][field]) != int(layout[field]):

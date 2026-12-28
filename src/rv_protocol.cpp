@@ -22,7 +22,7 @@ using View=std::span<const F>;
 using Span=std::span<F>;
 using Clock=std::chrono::steady_clock;
 constexpr size_t MiB=1<<20, tile_bytes=64*MiB;
-constexpr uint64_t version=0x01314d4932335652;
+constexpr uint64_t version=0x02474d4932335652; // RV32IMG, format 2
 template<class T> byte_view bytes(const T& a) {
     return {reinterpret_cast<const uint8_t*>(a.data()),a.size()*sizeof(a[0])};
 }
@@ -35,8 +35,7 @@ struct Random {
     F operator()() {
         F x;
         do {
-            for(auto& w:x.limb) w=rng();
-            x.limb[3]&=(uint64_t(1)<<62)-1;
+            x.limb[0]=rng();
         } while(!x.valid());
         return x;
     }
@@ -49,7 +48,7 @@ struct Layout {
     }
     size_t rows(size_t count) const { return (count+l-1)/l; }
     size_t base(const Shape& s) const { return rows(s.wires)+3*rows(s.products); }
-    size_t aux(const Shape& s) const { return 3*rows(s.queries.size()); }
+    size_t aux(const Shape& s) const { return 3*rows(lookup_repetitions*s.queries.size()); }
     size_t normal(size_t i) const { return (i/l)*k+i%l; }
     size_t triple(size_t i) const { return 3*(i/l)*k+i%l; }
     size_t pos(const Shape& s,uint32_t id) const {
@@ -75,7 +74,8 @@ struct Layout {
 Digest bind_job(const Job& job,const Layout& p) {
     params::hasher h;
     auto absorb=[&](const auto& v){ h<<uint64_t(v.size()); h<<bytes(v); };
-    h<<"Ligero/RV/v1/statement"<<version<<uint64_t(p.k)<<uint64_t(samples);
+    h<<"Ligero/RV/Goldilocks/v2/statement"<<version<<uint64_t(p.k)<<uint64_t(samples);
+    h<<uint64_t(F::modulus)<<uint64_t(test_repetitions)<<uint64_t(lookup_repetitions);
     absorb(job.statement);
     absorb(job.tables.tags);
     absorb(job.tables.ends);
@@ -97,15 +97,17 @@ Digest bind_job(const Job& job,const Layout& p) {
     return h.flush_digest();
 }
 
+using LookupValues=std::array<F,lookup_repetitions>;
+using TestValues=std::array<F,test_repetitions>;
+
+// Both independent tuple compressions use the same committed base and
+// histogram. Interleave their denominators to batch the inversions.
 struct Lookup {
     Digest seed;
-    Vec powers;
-    F beta;
+    std::vector<LookupValues> powers;
+    LookupValues beta;
     Lookup(const Job& job,const Digest& statement,const Digest& root) {
-        seed=hash<params::hasher>("Ligero/RV/v1/lookup",statement,root);
-        Random random(seed);
-        F alpha=random();
-        beta=random();
+        seed=hash<params::hasher>("Ligero/RV/Goldilocks/v2/lookup",statement,root);
         size_t arity=0,start=0;
         for(size_t end:job.tables.ends) {
             arity=std::max(arity,end-start);
@@ -113,31 +115,43 @@ struct Lookup {
         }
         for(auto& f:job.families)
             for(auto q:f.shape.queries) arity=std::max(arity,size_t(q.end-q.start));
-        F a=alpha;
-        for(size_t j=0;j<arity;++j,a*=alpha) powers.push_back(a.scaled());
+        powers.resize(arity);
+        for(size_t d=0;d<lookup_repetitions;++d) {
+            Random random(hash<params::hasher>("tuple",seed,uint64_t(d)));
+            F alpha=random();
+            beta[d]=random();
+            F a=alpha;
+            for(auto& w:powers) { w[d]=a; a*=alpha; }
+        }
+    }
+    template<class Value>
+    LookupValues compress(uint32_t tag,size_t length,Value value) const {
+        auto ds=beta;
+        for(auto& d:ds) d+=tag;
+        for(size_t j=0;j<length;++j) {
+            F v=value(j);
+            if(v.zero()) continue;
+            for(size_t d=0;d<lookup_repetitions;++d) ds[d]+=v*powers[j][d];
+        }
+        for(auto d:ds) require(!d.zero(),"zero lookup denominator");
+        return ds;
     }
     Vec denominators(const Shape& s,const Frame& f) const {
         Vec result;
-        result.reserve(s.queries.size());
+        result.reserve(lookup_repetitions*s.queries.size());
         for(auto q:s.queries) {
-            F d=beta+q.tag;
-            for(size_t j=q.start;j<q.end;++j) {
-                auto& v=f.get(s.fields[j]);
-                if(!v.zero()) d+=F::mont(v,powers[j-q.start]);
-            }
-            require(!d.zero(),"zero lookup denominator");
-            result.push_back(d);
+            auto ds=compress(q.tag,q.end-q.start,[&](size_t j){ return f.get(s.fields[q.start+j]); });
+            result.insert(result.end(),ds.begin(),ds.end());
         }
         return result;
     }
     Vec table(const Tables& tables) const {
         Vec result;
+        result.reserve(lookup_repetitions*tables.size());
         size_t start=0;
         for(size_t i=0;i<tables.size();++i) {
-            F d=beta+tables.tags[i];
-            for(size_t j=start;j<tables.ends[i];++j)
-                d+=F::mont(F(tables.fields[j]),powers[j-start]);
-            result.push_back(d);
+            auto ds=compress(tables.tags[i],tables.ends[i]-start,[&](size_t j){ return F(tables.fields[start+j]); });
+            result.insert(result.end(),ds.begin(),ds.end());
             start=tables.ends[i];
         }
         batch_inverse(result);
@@ -148,7 +162,7 @@ struct Lookup {
 struct Template {
     Vec base,aux,bindings;
     F constant{};
-    Template(const Layout& p,const Shape& s,const Lookup& lookup,Random& r,F balance)
+    Template(const Layout& p,const Shape& s,const Lookup& lookup,Random& r,const LookupValues& balance)
         :base(p.base(s)*p.k),aux(p.aux(s)*p.k) {
         auto add=[&](uint32_t id,F value) { if(id) base[p.pos(s,id)]+=value; };
         size_t pos=0;
@@ -164,18 +178,19 @@ struct Template {
             F w=r();
             add(id,w); bindings.push_back(-w);
         }
-        for(size_t i=0;i<s.queries.size();++i) {
-            const auto& q=s.queries[i];
+        for(size_t i=0;i<lookup_repetitions*s.queries.size();++i) {
+            const auto& q=s.queries[i/lookup_repetitions];
+            const size_t d=i%lookup_repetitions;
             size_t off=p.triple(i);
             F x=r(),z=r();
             aux[off]=x;
-            aux[off+p.k]=balance;
+            aux[off+p.k]=balance[d];
             aux[off+2*p.k]=z;
             // X equals the compressed committed tuple plus beta. Z equals
             // the signed selector. X*Y=Z forces Y=0 on disabled events.
-            constant-=x*(lookup.beta+q.tag);
+            constant-=x*(lookup.beta[d]+q.tag);
             for(size_t j=q.start;j<q.end;++j)
-                add(s.fields[j],-F::mont(x,lookup.powers[j-q.start]));
+                add(s.fields[j],-(x*lookup.powers[j-q.start][d]));
             F signed_weight=scale(-z,q.sign);
             if(q.enabled==UINT32_MAX) constant+=signed_weight;
             else add(q.enabled,signed_weight);
@@ -264,34 +279,60 @@ struct Frontier {
     }
 };
 
+struct Trial {
+    Random linear,weights;
+    LookupValues balance;
+    F rho,power=1,constant;
+    Trial(const Digest& seed,uint64_t index)
+        :linear(hash<params::hasher>("linear",seed,index)),
+         weights(hash<params::hasher>("rows",seed,index)) {
+        for(auto& v:balance) v=linear();
+        rho=linear();
+    }
+};
+using Trials=std::array<Trial,test_repetitions>;
+
 struct Weights {
     Vec code,linear,quad;
-    Weights(Random& r,size_t rows,size_t t,bool aux,F power)
-        :code(rows),linear(rows,power),quad(t) {
-        for(F& x:code) x=r();
-        for(F& x:quad) x=r();
-        if(aux) for(size_t i=1;i<rows;i+=3) linear[i]=1;
+    Weights(Trials& trials,size_t rows,size_t t,bool aux,bool histogram)
+        :code(test_repetitions*rows),linear(code.size()),quad(test_repetitions*t) {
+        for(size_t d=0;d<test_repetitions;++d) {
+            auto& trial=trials[d];
+            for(size_t i=0;i<rows;++i) {
+                code[d*rows+i]=trial.weights();
+                // The balance is global, so the reciprocal row and the
+                // histogram are never scaled by a block power.
+                linear[d*rows+i]=histogram || (aux && i%3==1) ? F(1) : trial.power;
+            }
+            for(size_t i=0;i<t;++i) quad[d*t+i]=trial.weights();
+        }
     }
 };
 
+// Both projections consume one encoded witness, including a single
+// computation of each quadratic residual. CPU tasks split by column.
 void dot(Span sums,View data,View coeff,const Weights& w,size_t begin,size_t end) {
-    size_t n=sums.size()/3;
-    for(size_t row=0;row<w.code.size();++row) {
-        F a=w.code[row].scaled(), b=w.linear[row].scaled();
+    const size_t n=sums.size()/test_rows, rows=w.code.size()/test_repetitions;
+    for(size_t row=0;row<rows;++row) {
         for(size_t j=begin;j<end;++j) {
-            size_t pos=row*n+j;
-            sums[j]+=F::mont(a,data[pos]);
-            sums[j+n]+=F::mont(b,data[pos]*coeff[pos]);
+            const size_t pos=row*n+j;
+            F value=data[pos];
+            for(size_t d=0;d<test_repetitions;++d) {
+                const size_t k=d*rows+row;
+                sums[3*d*n+j]+=w.code[k]*value;
+                sums[(3*d+1)*n+j]+=w.linear[k]*(value*coeff[d*data.size()+pos]);
+            }
         }
     }
-    size_t off=(w.code.size()-3*w.quad.size())*n;
-    for(F x:w.quad) {
-        x=x.scaled();
+    const size_t triples=w.quad.size()/test_repetitions;
+    for(size_t t=0;t<triples;++t) {
+        const size_t off=(rows-3*(triples-t))*n;
         for(size_t j=begin;j<end;++j) {
-            size_t pos=off+j;
-            sums[j+2*n]+=F::mont(x,data[pos]*data[pos+n]-data[pos+2*n]);
+            const size_t pos=off+j;
+            F residual=data[pos]*data[pos+n]-data[pos+2*n];
+            for(size_t d=0;d<test_repetitions;++d)
+                sums[(3*d+2)*n+j]+=w.quad[d*triples+t]*residual;
         }
-        off+=3*n;
     }
 }
 Vec gather(View data,size_t n,const std::vector<size_t>& cols) {
@@ -372,9 +413,9 @@ struct Engine : Layout {
 #endif
         return columns(encode(raw),n);
     }
-    Vec open(View raw,const std::vector<size_t>& cols) {
+    Vec open(View raw,const std::vector<size_t>& cols,bool auxiliary,bool defer) {
 #ifdef LIGERO_BATCH_WEBGPU
-        if(gpu) return gpu->gather(raw,cols);
+        if(gpu) return gpu->gather(raw,cols,auxiliary,defer);
 #endif
         Vec out(raw.size()/k*cols.size());
         pool.parallel(raw.size()/k,[&](size_t start,size_t end) {
@@ -383,27 +424,30 @@ struct Engine : Layout {
         });
         return out;
     }
-    void test(Span sums,View raw,View coeff,const Weights& w) {
+    void test(Span sums,View raw,View coeff,const Weights& w,bool auxiliary) {
 #ifdef LIGERO_BATCH_WEBGPU
-        if(gpu) return gpu->test(raw,coeff,w.code,w.linear,w.quad);
+        if(gpu) return gpu->test(raw,coeff,w.code,w.linear,w.quad,auxiliary);
 #endif
         Vec data=encode(raw);
         pool.parallel(n,[&](size_t start,size_t end){dot(sums,data,coeff,w,start,end);});
     }
     Vec masks(const Digest& secret) {
-        Random r(hash<params::hasher>("mask",secret));
-        Vec result(3*n);
-        for(size_t j=0;j<3;++j) {
-            Vec raw(j?2*k:k);
-            F sum;
-            for(size_t i=0;i<raw.size();++i) {
-                if(j==2 && i<2*l && i%2==0) continue;
-                if(j==1 && i==2*(l-1)) raw[i]=-sum;
-                else raw[i]=r();
-                if(j==1 && i<2*l && i%2==0) sum+=raw[i];
+        Vec result(test_rows*n);
+        pool.parallel(test_rows,[&](size_t start,size_t end) {
+            for(size_t row=start;row<end;++row) {
+                Random r(hash<params::hasher>("mask",secret,uint64_t(row)));
+                const auto j=row%3;
+                Vec raw(j?2*k:k);
+                F sum;
+                for(size_t i=0;i<raw.size();++i) {
+                    if(j==2 && i<2*l && i%2==0) continue;
+                    if(j==1 && i==2*(l-1)) raw[i]=-sum;
+                    else raw[i]=r();
+                    if(j==1 && i<2*l && i%2==0) sum+=raw[i];
+                }
+                codec.encode(raw,Span(result).subspan(row*n,n));
             }
-            codec.encode(raw,Span(result).subspan(j*n,n));
-        }
+        });
         return result;
     }
 };
@@ -449,31 +493,37 @@ void pad(Span data,const Layout& p,Digest secret,size_t family,size_t b,size_t t
 }
 Vec base_rows(const Layout& p,const Shape& s,const Frame& f) {
     Vec out(p.base(s)*p.k);
-    for(size_t i=0;i<s.wires;++i) out[p.normal(i)]=f.values[i+1];
-    size_t offset=p.rows(s.wires)*p.k;
-    for(size_t i=0;i<s.products;++i)
-        for(size_t j=0;j<3;++j) out[offset+p.triple(i)+j*p.k]=f.triples[3*i+j];
+    for(size_t i=0;i<s.wires;i+=p.l)
+        std::copy_n(f.values.data()+1+i,std::min(p.l,s.wires-i),out.data()+p.normal(i));
+    const size_t offset=p.rows(s.wires)*p.k;
+    for(size_t i=0;i<s.products;i+=p.l) {
+        F* x=out.data()+offset+p.triple(i);
+        for(size_t j=0;j<std::min(p.l,s.products-i);++j)
+            for(size_t r=0;r<3;++r) x[j+r*p.k]=f.triples[3*(i+j)+r];
+    }
     return out;
 }
-Vec aux_rows(Engine& p,const Shape& s,const Block& block) {
+Vec aux_rows(const Layout& p,const Shape& s,const Block& block,bool device_aux) {
     Vec out(p.aux(s)*p.k);
-    Vec reciprocals=block.denominators;
-#ifdef LIGERO_BATCH_WEBGPU
-    if(p.gpu) p.gpu->invert(reciprocals);
-    else
-#endif
-    batch_inverse(reciprocals);
-    for(size_t i=0;i<s.queries.size();++i) {
-        auto q=s.queries[i];
-        F enabled=q.enabled==UINT32_MAX ? F(1) : block.frame.get(q.enabled);
-        F z=scale(enabled,q.sign);
-        size_t offset=p.triple(i);
-        out[offset]=block.denominators[i];
-        // All valid selectors are Boolean. No full field multiplication is
-        // needed for a disabled event or a signed copy of a reciprocal.
-        out[offset+p.k]=enabled.zero() ? F{} : enabled==F(1)
-            ? scale(reciprocals[i],q.sign) : z*reciprocals[i];
-        out[offset+2*p.k]=z;
+    // On GPU, fill the middle rows immediately before the NTT. The CPU
+    // path materializes them here and remains an independent reference.
+    Vec reciprocals;
+    if(!device_aux) {
+        reciprocals=block.denominators;
+        batch_inverse(reciprocals);
+    }
+    const size_t size=block.denominators.size();
+    for(size_t i=0;i<size;i+=p.l) {
+        F* x=out.data()+p.triple(i);
+        const auto count=std::min(p.l,size-i);
+        std::copy_n(block.denominators.data()+i,count,x);
+        for(size_t j=0;j<count;++j) {
+            const auto& q=s.queries[(i+j)/lookup_repetitions];
+            F enabled=q.enabled==UINT32_MAX ? F(1) : block.frame.get(q.enabled);
+            F z=scale(enabled,q.sign);
+            x[j+2*p.k]=z;
+            if(!device_aux) x[j+p.k]=z*reciprocals[i+j];
+        }
     }
     return out;
 }
@@ -489,8 +539,9 @@ struct Private {
     Vec masks,counts;
     const testing::Hooks* hooks{};
     size_t window{};
+    bool device_aux{};
     Vec rows(Engine& p,const Shape& shape,const Block& block,size_t family,size_t b,bool aux) {
-        Vec raw=aux ? aux_rows(p,shape,block) : base_rows(p,shape,block.frame);
+        Vec raw=aux ? aux_rows(p,shape,block,device_aux) : base_rows(p,shape,block.frame);
         pad(raw,p,secret,family,b,aux);
         if(aux && hooks && hooks->change_aux) hooks->change_aux(family,b,raw);
         return raw;
@@ -517,7 +568,7 @@ struct Private {
         // shorter and is always the rightmost child, just as in Frontier.
         size_t pending_tiles=0;
         auto device_push=[&](View tile,bool encoded) {
-            p.gpu->push(tile,encoded);
+            p.gpu->push(tile,encoded,aux && device_aux);
             if(++pending_tiles==GPU::commitment_chunk) {
                 hashes.push(p.gpu->finish_commit());
                 pending_tiles=0;
@@ -543,7 +594,7 @@ struct Private {
                     histogram.push(std::move(hits));
                 }
                 auto raw=rows(p,s,block,j,b,aux);
-                push(raw,aux?0:p.rows(s.wires),p.rows(aux?s.queries.size():s.products));
+                push(raw,aux?0:p.rows(s.wires),aux?p.aux(s)/3:p.rows(s.products));
             });
         }
         if(!aux) {
@@ -590,7 +641,7 @@ struct Transcript {
     std::vector<size_t> cols;
 
     void select(size_t n) {
-        auto key=hash<params::hasher>("Ligero/RV/v1/open",challenge,bytes(tests));
+        auto key=hash<params::hasher>("Ligero/RV/Goldilocks/v2/open",challenge,bytes(tests));
         aes256ctr_engine<uint32_t> rng(key.data,params::iv);
         std::vector<size_t> population(n);
         std::iota(population.begin(),population.end(),0);
@@ -621,14 +672,18 @@ struct Reader {
     HashTree base{batch::hash_pair},aux{batch::hash_pair};
     Vec tile(bool second,size_t rows) {
         auto data=read_vec(in,rows*samples);
-        auto words=batch::View(reinterpret_cast<const uint32_t*>(data.data()),
-                               data.size()*batch::limbs);
-        (second?aux:base).push(batch::hash_columns(words,samples));
+        params::hasher h;
+        Digests digests(samples);
+        for(size_t i=0;i<samples;++i) {
+            for(size_t j=i;j<data.size();j+=samples) h<<bytes(View(data).subspan(j,1));
+            digests[i]=h.flush_digest();
+        }
+        (second?aux:base).push(std::move(digests));
         return data;
     }
 };
 
-F evaluate(Engine& p,const Job& job,const Lookup& lookup,Transcript& t,
+TestValues evaluate(Engine& p,const Job& job,const Lookup& lookup,Transcript& t,
            Private* prover,Reader* reader) {
     const size_t width=prover?p.n:samples;
 #if defined(__EMSCRIPTEN__) && defined(LIGERO_BATCH_WEBGPU)
@@ -639,15 +694,26 @@ F evaluate(Engine& p,const Job& job,const Lookup& lookup,Transcript& t,
     constexpr bool device_coeff=false;
 #endif
     const size_t coeff_width=device_coeff?p.k:width;
-    Random linear(hash<params::hasher>("linear",t.challenge));
-    Random weights(hash<params::hasher>("rows",t.challenge));
-    F balance=linear(),rho=linear(),power=1,constant;
+    Trials trials{Trial(t.challenge,0),Trial(t.challenge,1)};
     Frontier<Vec,decltype(&plus_rows)> results{plus_rows};
-    auto encode=[&](Vec raw) {
-        if(device_coeff) return raw;
-        auto encoded=p.encode(raw);
-        if(!prover) return gather(encoded,p.n,t.cols);
-        return encoded;
+
+    // Keep [tile][trial][row][column] contiguous so each GPU cache entry
+    // can be uploaded once and reused for every block of this family.
+    auto coefficients=[&](size_t rows,size_t triples,auto source) {
+        Vec packed(test_repetitions*(rows+3*triples)*coeff_width);
+        p.tiles(rows,triples,[&](size_t offset,size_t count,size_t) {
+            for(size_t d=0;d<test_repetitions;++d) {
+                auto raw=source(d).subspan(offset*p.k,count*p.k);
+                auto dest=packed.begin()+(test_repetitions*offset+d*count)*coeff_width;
+                if(device_coeff) std::copy(raw.begin(),raw.end(),dest);
+                else {
+                    auto data=p.encode(raw);
+                    if(!prover) data=gather(data,p.n,t.cols);
+                    std::copy(data.begin(),data.end(),dest);
+                }
+            }
+        });
+        return packed;
     };
     for(size_t j=0;j<=job.families.size();++j) {
         Vec sums;
@@ -660,12 +726,12 @@ F evaluate(Engine& p,const Job& job,const Lookup& lookup,Transcript& t,
             p.gpu->reset_tests();
         } else
 #endif
-        sums.resize(3*width);
-        auto process=[&](bool aux,size_t rows,size_t triples,View raw,View coeff,F factor) {
+        sums.resize(test_rows*width);
+        auto process=[&](bool aux,size_t rows,size_t triples,View raw,View coeff) {
             p.tiles(rows,triples,[&](size_t offset,size_t count,size_t tcount){
-                Weights w(weights,count,tcount,aux,factor);
-                auto c=coeff.subspan(offset*coeff_width,count*coeff_width);
-                if(prover) p.test(sums,raw.subspan(offset*p.k,count*p.k),c,w);
+                Weights w(trials,count,tcount,aux,j==job.families.size());
+                auto c=coeff.subspan(test_repetitions*offset*coeff_width,test_repetitions*count*coeff_width);
+                if(prover) p.test(sums,raw.subspan(offset*p.k,count*p.k),c,w,aux && prover->device_aux);
                 else dot(sums,reader->tile(aux,count),c,w,0,samples);
             });
         };
@@ -673,17 +739,26 @@ F evaluate(Engine& p,const Job& job,const Lookup& lookup,Transcript& t,
         if(j<job.families.size()) {
             const auto& family=job.families[j];
             const auto& s=family.shape;
-            Template matrix(p,s,lookup,linear,balance);
-            base=encode(std::move(matrix.base));
-            aux=encode(std::move(matrix.aux));
+            std::array<std::optional<Template>,test_repetitions> matrices;
+            p.pool.parallel(test_repetitions,[&](size_t start,size_t end) {
+                for(size_t d=start;d<end;++d)
+                    matrices[d].emplace(p,s,lookup,trials[d].linear,trials[d].balance);
+            });
+            base=coefficients(p.rows(s.wires),p.rows(s.products),[&](size_t d)->View {return matrices[d]->base;});
+            aux=coefficients(0,p.aux(s)/3,[&](size_t d)->View {return matrices[d]->aux;});
+            for(auto& matrix:matrices) {
+                Vec{}.swap(matrix->base);
+                Vec{}.swap(matrix->aux);
+            }
             auto visit=[&](size_t b,const Block& block) {
-                constant+=matrix.offset(family,b)*power;
+                for(size_t d=0;d<test_repetitions;++d)
+                    trials[d].constant+=matrices[d]->offset(family,b)*trials[d].power;
                 Vec data;
                 if(prover) data=prover->rows(p,s,block,j,b,false);
-                process(false,p.rows(s.wires),p.rows(s.products),data,base,power);
+                process(false,p.rows(s.wires),p.rows(s.products),data,base);
                 if(prover) data=prover->rows(p,s,block,j,b,true);
-                process(true,0,p.rows(s.queries.size()),data,aux,power);
-                power*=rho;
+                process(true,0,p.aux(s)/3,data,aux);
+                for(auto& trial:trials) trial.power*=trial.rho;
             };
             if(prover) replay(p.pool,family,prover->window,&lookup,false,visit);
             else {
@@ -692,10 +767,16 @@ F evaluate(Engine& p,const Job& job,const Lookup& lookup,Transcript& t,
             }
         } else {
             auto inv=lookup.table(job.tables);
-            Vec coeff(p.rows(inv.size())*p.k);
-            for(size_t i=0;i<inv.size();++i) coeff[p.normal(i)]=-balance*inv[i];
-            base=encode(std::move(coeff));
-            process(false,p.rows(inv.size()),0,prover?View(prover->counts):View{},base,1);
+            const size_t rows=p.rows(job.tables.size());
+            std::array<Vec,test_repetitions> coeff;
+            for(size_t d=0;d<test_repetitions;++d) {
+                coeff[d].resize(rows*p.k);
+                for(size_t i=0;i<job.tables.size();++i)
+                    for(size_t a=0;a<lookup_repetitions;++a)
+                        coeff[d][p.normal(i)]-=trials[d].balance[a]*inv[i*lookup_repetitions+a];
+            }
+            base=coefficients(rows,0,[&](size_t d)->View { return coeff[d]; });
+            process(false,rows,0,prover?View(prover->counts):View{},base);
         }
 #ifdef LIGERO_BATCH_WEBGPU
         if(p.gpu) {
@@ -707,17 +788,31 @@ F evaluate(Engine& p,const Job& job,const Lookup& lookup,Transcript& t,
     }
     auto checks=results.finish();
     if(prover) checks=plus_rows(std::move(checks),prover->masks);
-    else checks=plus_rows(std::move(checks),reader->tile(false,3));
+    else checks=plus_rows(std::move(checks),reader->tile(false,test_rows));
     if(prover) t.tests=std::move(checks);
     else require(checks==gather(t.tests,p.n,t.cols),"opened tests disagree");
-    return constant;
+    return {trials[0].constant,trials[1].constant};
 }
 
 void open(Engine& p,const Job& job,const Lookup& lookup,const Transcript& t,
           Private& prover,std::ostream& out) {
-    auto pull=[&](View data,size_t linear,size_t triples) {
+    // Several compact openings fit in one mapped read. Keep enough room
+    // for the largest possible next tile (16 MiB * 192 / K <= 12 MiB).
+    size_t uploaded=0,staged=0,queued=0;
+    auto pull=[&](View data,size_t linear,size_t triples,bool auxiliary=false,bool flush=false) {
         p.tiles(linear,triples,[&](size_t offset,size_t count,size_t) {
-            write_vec(out,p.open(data.subspan(offset*p.k,count*p.k),t.cols));
+            auto raw=data.subspan(offset*p.k,count*p.k);
+            uploaded+=raw.size_bytes();
+            staged+=count*t.cols.size()*sizeof(F);
+            ++queued;
+            const bool defer=prover.device_aux && !flush && uploaded<=16*MiB &&
+                             staged<=4*MiB && queued<8;
+            auto opened=p.open(raw,t.cols,auxiliary,defer);
+            if(!defer) {
+                require(opened.size()*sizeof(F)==staged,"unexpected opening batch size");
+                write_vec(out,opened);
+                uploaded=staged=queued=0;
+            }
         });
     };
     for(size_t j=0;j<job.families.size();++j) {
@@ -725,49 +820,55 @@ void open(Engine& p,const Job& job,const Lookup& lookup,const Transcript& t,
         auto& s=family.shape;
         replay(p.pool,family,prover.window,&lookup,false,[&](size_t b,Block block){
             pull(prover.rows(p,s,block,j,b,false),p.rows(s.wires),p.rows(s.products));
-            pull(prover.rows(p,s,block,j,b,true),0,p.rows(s.queries.size()));
+            pull(prover.rows(p,s,block,j,b,true),0,p.aux(s)/3,prover.device_aux);
         });
     }
-    pull(prover.counts,p.rows(job.tables.size()),0);
+    pull(prover.counts,p.rows(job.tables.size()),0,false,true);
     write_vec(out,gather(prover.masks,p.n,t.cols));
 }
-void check_degree(Engine& p,const Transcript& t,F constant) {
-    Vec decoded(p.k);
-    for(size_t i=0;i<3;++i) {
-        p.codec.decode(View(t.tests).subspan(i*p.n,p.n),decoded,i?2*p.k:p.k);
-        if(i==1) {
-            for(size_t j=0;j<p.l;++j) constant+=decoded[j];
-            require(constant.zero(),"linear or lookup balance failed");
+void check_degree(Engine& p,const Transcript& t,const TestValues& constants) {
+    p.pool.parallel(test_rows,[&](size_t start,size_t end) {
+        Vec decoded(p.k);
+        for(size_t row=start;row<end;++row) {
+            const auto i=row%3;
+            p.codec.decode(View(t.tests).subspan(row*p.n,p.n),decoded,i?2*p.k:p.k);
+            if(i==1) {
+                F sum=constants[row/3];
+                for(size_t j=0;j<p.l;++j) sum+=decoded[j];
+                require(sum.zero(),"linear or lookup balance failed");
+            }
+            if(i==2) for(size_t j=0;j<p.l;++j)
+                require(decoded[j].zero(),"quadratic test failed");
         }
-        if(i==2) for(size_t j=0;j<p.l;++j)
-            require(decoded[j].zero(),"quadratic test failed");
-    }
+    });
 }
 } // namespace
 
 Metrics describe(const Job& job,size_t k) {
     Layout p(k);
     Metrics m;
-    m.base_rows=p.rows(job.tables.size())+3;
+    m.base_rows=p.rows(job.tables.size())+test_rows;
     m.fields=job.tables.size();
     m.window=8;
     for(auto& f:job.families) {
         auto& s=f.shape;
         require(f.count && f.count<=UINT32_MAX && s.wires && !s.queries.empty(),
                 "invalid family");
-        m.base_rows+=f.count*p.base(s);
-        m.aux_rows+=f.count*p.aux(s);
-        m.fields+=f.count*(s.wires+3*(s.products+s.queries.size()));
-        m.queries+=f.count*s.queries.size();
-        m.triples+=f.count*(s.products+s.queries.size());
-        m.equations+=f.count*(s.ends.size()+s.bindings.size()+2*s.queries.size());
-        m.template_bytes=std::max(m.template_bytes,uint64_t((p.base(s)+p.aux(s))*p.n*sizeof(F)));
-        size_t frame_bytes=sizeof(F)*(1+s.wires+3*s.products+2*s.queries.size());
+        const uint64_t count=f.count;
+        m.base_rows+=count*p.base(s);
+        m.aux_rows+=count*p.aux(s);
+        auto aux_triples=lookup_repetitions*s.queries.size();
+        m.fields+=count*(s.wires+3*(s.products+aux_triples));
+        m.queries+=count*s.queries.size();
+        m.triples+=count*(s.products+aux_triples);
+        m.equations+=count*(s.ends.size()+s.bindings.size()+2*aux_triples);
+        m.template_bytes=std::max(m.template_bytes,uint64_t(test_repetitions)*(p.base(s)+p.aux(s))*p.n*sizeof(F));
+        size_t frame_bytes=sizeof(F)*(1+s.wires+3*s.products+2*aux_triples);
         m.window=std::min<uint64_t>(m.window,128*MiB/frame_bytes);
     }
     require(m.aux_rows && job.tables.size(),"missing lookups");
     // Excludes the two transcript-dependent sibling lists.
-    m.bytes=80+sizeof(F)*(3*p.n+samples*(m.base_rows+m.aux_rows));
+    m.bytes=80+sizeof(F)*(test_rows*p.n+samples*(m.base_rows+m.aux_rows));
     return m;
 }
 
@@ -798,6 +899,8 @@ static Metrics run(const Job& job,Options options,const std::filesystem::path& f
 #endif
     Private prover;
     prover.hooks=hooks;
+    // Fault-injection tests need a complete, editable CPU auxiliary witness.
+    prover.device_aux=options.gpu && !(hooks && hooks->change_aux);
     prover.window=m.window;
     prover.secret=hooks?hash<params::hasher>("fixed test seed",hooks->seed):batch::fresh_seed();
     auto statement=bind_job(job,p);
@@ -810,7 +913,7 @@ static Metrics run(const Job& job,Options options,const std::filesystem::path& f
     prover.commit(p,job,&lookup,trees[1]);
     t.roots[1]=trees[1].root();
     m.reciprocal=elapsed();
-    t.challenge=hash<params::hasher>("Ligero/RV/v1/tests",lookup.seed,t.roots[1]);
+    t.challenge=hash<params::hasher>("Ligero/RV/Goldilocks/v2/tests",lookup.seed,t.roots[1]);
     evaluate(p,job,lookup,t,&prover,nullptr);
     m.tests=elapsed();
     t.select(p.n);
@@ -851,8 +954,8 @@ void verify(const Job& job,Options options,const std::filesystem::path& file) {
     Transcript t;
     read(in,t.roots);
     Lookup lookup(job,bind_job(job,p),t.roots[0]);
-    t.challenge=hash<params::hasher>("Ligero/RV/v1/tests",lookup.seed,t.roots[1]);
-    t.tests=read_vec(in,3*p.n);
+    t.challenge=hash<params::hasher>("Ligero/RV/Goldilocks/v2/tests",lookup.seed,t.roots[1]);
+    t.tests=read_vec(in,test_rows*p.n);
     t.select(p.n);
     auto siblings=compute_sibling_positions(t.cols,2*p.n-1);
     require(length==m.bytes+2*siblings.size()*sizeof(Digest),"bad opening dimensions");
@@ -866,7 +969,7 @@ void verify(const Job& job,Options options,const std::filesystem::path& file) {
         }
     }
     Reader reader{in};
-    F constant=evaluate(p,job,lookup,t,nullptr,&reader);
+    auto constant=evaluate(p,job,lookup,t,nullptr,&reader);
     require(uint64_t(in.tellg())==length && in.peek()==EOF,"extra bytes");
     auto base=reader.base.finish(),aux=reader.aux.finish();
     require(Tree::recommit(base,nodes[0])==t.roots[0],"base opening authentication");

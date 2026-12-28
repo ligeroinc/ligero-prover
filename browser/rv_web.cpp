@@ -9,19 +9,19 @@
 
 namespace ligero::vm::zkp::rv {
 namespace {
-enum Command { Init, Commit, CommitDone, Hash, Invert, Reset, Test, Finish, Gather, Write, Close, NextFamily };
+enum Command { Init, Commit, CommitDone, Hash, Invert, Reset, Test, Finish, Gather, Write, Close, NextFamily, TestGrouped };
 
 EM_JS(int, dispatch, (int op, const void* a, size_t alen, const void* b, size_t blen,
-                      const void* c, size_t clen), {
-    return globalThis.sendRV(HEAPU8,op,a,alen,b,blen,c,clen);
+                      const void* c, size_t clen, int auxiliary), {
+    return globalThis.sendRV(HEAPU8,op,a,alen,b,blen,c,clen,auxiliary);
 });
 
 using Bytes=std::span<const uint8_t>;
 template<class T> Bytes bytes(const T& v) {
     return {reinterpret_cast<const uint8_t*>(v.data()),v.size()*sizeof(v[0])};
 }
-void send(Command op,Bytes a={},Bytes b={},Bytes c={}) {
-    if(dispatch(op,a.data(),a.size(),b.data(),b.size(),c.data(),c.size()))
+void send(Command op,Bytes a={},Bytes b={},Bytes c={},bool auxiliary=false) {
+    if(dispatch(op,a.data(),a.size(),b.data(),b.size(),c.data(),c.size(),auxiliary))
         throw std::runtime_error("Browser worker failed");
 }
 
@@ -52,7 +52,7 @@ public:
 } // namespace
 
 struct GPU::Impl {
-    size_t n;
+    size_t n, deferred_cells{};
     std::string name="Browser WebGPU";
 };
 GPU::GPU(const Codec& codec) : impl_(std::make_unique<Impl>()) {
@@ -62,8 +62,8 @@ GPU::GPU(const Codec& codec) : impl_(std::make_unique<Impl>()) {
 }
 GPU::~GPU() = default;
 const std::string& GPU::adapter() const { return impl_->name; }
-void GPU::push(std::span<const F> tile,bool encoded) {
-    send(encoded?Hash:Commit,bytes(tile));
+void GPU::push(std::span<const F> tile,bool encoded,bool auxiliary) {
+    send(encoded?Hash:Commit,bytes(tile),{},{},auxiliary);
 }
 batch::Digests GPU::finish_commit() {
     batch::Digests out(impl_->n);
@@ -82,33 +82,43 @@ void GPU::invert(std::span<F> values) {
 }
 void GPU::reset_tests() { send(Reset); }
 void GPU::test(std::span<const F> raw,std::span<const F> coeff,
-               std::span<const F> code,std::span<const F> linear,std::span<const F> quad) {
-    std::vector<F> weights;
-    weights.reserve(2*(code.size()+quad.size()));
-    for(auto w:code) weights.push_back(w.scaled());
-    for(auto w:linear) weights.push_back(w.scaled().scaled());
-    for(auto w:quad) {
-        auto q=w.scaled();
-        weights.push_back(q.scaled());
-        weights.push_back(q);
+               std::span<const F> code,std::span<const F> linear,std::span<const F> quad,
+               bool auxiliary) {
+    const auto count=raw.size()/(impl_->n/4);
+    if(code.size()!=count*test_repetitions || linear.size()!=code.size() ||
+       coeff.size()!=raw.size()*test_repetitions || quad.size()%test_repetitions ||
+       quad.size()/test_repetitions>count/3)
+        throw std::invalid_argument("Invalid browser test tile");
+    // A base tile uses a common linear power. In an auxiliary tile,
+    // every middle row of the X,Y,Z pattern uses the balance weight.
+    bool grouped=count>2;
+    for(size_t rep=0;rep<test_repetitions && grouped;++rep) {
+        auto w=linear.subspan(rep*count,count);
+        for(size_t i=2;i<count && grouped;++i)
+            grouped=w[i]==w[i%3==1?1:0];
     }
-    send(Test,bytes(raw),bytes(coeff),bytes(weights));
+    std::vector<F> weights;
+    weights.reserve(code.size()+linear.size()+quad.size());
+    for(auto part:{code,linear,quad})
+        weights.insert(weights.end(),part.begin(),part.end());
+    send(grouped?TestGrouped:Test,bytes(raw),bytes(coeff),bytes(weights),auxiliary);
 }
 std::vector<F> GPU::finish_tests() {
-    std::vector<F> out(3*impl_->n);
+    std::vector<F> out(test_rows*impl_->n);
     send(Finish,bytes(out));
     return out;
 }
-std::vector<F> GPU::gather(std::span<const F> raw,std::span<const size_t> indices) {
+std::vector<F> GPU::gather(std::span<const F> raw,std::span<const size_t> indices,
+                           bool auxiliary,bool defer) {
     static_assert(sizeof(size_t)==4);
-    std::vector<F> out(raw.size()/(impl_->n/4)*indices.size());
-    send(Gather,bytes(raw),bytes(indices),bytes(out));
+    const size_t total=impl_->deferred_cells+raw.size()/(impl_->n/4)*indices.size();
+    // An empty destination requests a deferred copy. On flush, the worker
+    // returns all sampled cells in proof order, including this tile.
+    std::vector<F> out(defer?0:total);
+    send(Gather,bytes(raw),bytes(indices),bytes(out),auxiliary);
+    impl_->deferred_cells=defer?total:0;
     return out;
 }
-extern "C" EMSCRIPTEN_KEEPALIVE void rv_invert(F* stripe,size_t count) {
-    batch_inverse({stripe,count});
-}
-
 extern "C" EMSCRIPTEN_KEEPALIVE int rv_prove(const uint8_t* data,size_t length,
     uint32_t input,uint32_t output,unsigned steps,unsigned block,unsigned k,unsigned limb,
     unsigned workers,unsigned range_limb) try {

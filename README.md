@@ -16,7 +16,7 @@ This project integrates with the Midnight Network.
 
 See [Parallel edit-distance batches](docs/instance-batching.md) to run the experimental prover and compare CPU and WebGPU proving. The [low-memory WebGPU prover](docs/instance-batching.md#regenerating-witnesses) regenerates witnesses at each stage. See the [packing choices](docs/instance-batching.md#choosing-packing) for 100, 200 and 500 instances.
 
-The [batched RV32IM prover](docs/rv-protocol.md) proves a bounded ELF execution or an ordered batch of independent runs in one proof. See the [guest ABI and coverage](docs/rv-machine.md), [CPU and Metal measurements](docs/rv-benchmarks.md), and [10M WebGPU profile in Chrome and native Dawn](docs/rv-10m-profile.md). Native WebGPU and Chrome now default to the [512-element radix-4 NTT](docs/rv-ntt.md) for packing sizes of 512 and above. This research prototype has public inputs and outputs. Its protocol and masking have not been independently reviewed.
+The [batched RV32IM prover](docs/rv-protocol.md) on this branch uses Goldilocks with two independent test sets and two LogUp challenges. Native WebGPU and Chrome share 512-element radix-4 NTTs by default for K ≥ 512. See the [10M Goldilocks measurements](docs/rv-goldilocks.md) and [guest ABI and coverage](docs/rv-machine.md). The public-I/O research protocol and masking have not been independently reviewed. The edit-distance prover continues to use BN254.
 
 # Downloading and Building Ligetron
 

@@ -1,5 +1,7 @@
 # RV32IM CPU and WebGPU benchmarks
 
+> Historical BN254 results. Use commit `a583649` to reproduce these commands. See the [Goldilocks measurements](rv-goldilocks.md) for this branch.
+
 The [10M WebGPU follow-up](rv-10m-profile.md) breaks down the circuit, compares native Dawn with Chrome, and measures the updated prover. The original benchmark results below are preserved.
 
 One serialized proof per workload and backend. All twelve proofs passed a separate CPU-only verifier. Each prover used eight CPU workers. The independent batches use one identical 64-instruction ELF and an ordered list of distinct input words.

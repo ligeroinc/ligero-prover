@@ -6,6 +6,11 @@
 
 namespace ligero::vm::zkp::rv {
 
+// Protocol constants shared by the field, host and WebGPU test paths.
+inline constexpr std::size_t test_repetitions = 2;
+inline constexpr std::size_t lookup_repetitions = 2;
+inline constexpr std::size_t test_rows = 3 * test_repetitions;
+
 // An execution choice only. This does not change the public job or proof.
 enum class NttVariant { base, shared512, radix4, radix8 };
 

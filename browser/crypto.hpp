@@ -124,9 +124,7 @@ namespace ligero::vm::zkp::batch {
 using Digest = params::hasher::digest;
 using Tree = merkle_tree<params::hasher>;
 using Digests = std::vector<Digest>;
-using View = std::span<const uint32_t>;
 inline constexpr size_t samples = 192;
-inline constexpr size_t limbs = 8;
 
 inline Digest fresh_seed() {
     Digest seed;
@@ -134,18 +132,6 @@ inline Digest fresh_seed() {
     if (getentropy(seed.data, sizeof(seed.data)) != 0)
         throw std::runtime_error("Browser system entropy unavailable");
     return seed;
-}
-
-inline Digests hash_columns(View words, size_t width) {
-    params::hasher h;
-    Digests result(width);
-    for (size_t i = 0; i < width; ++i) {
-        for (size_t j = i; j < words.size()/limbs; j += width)
-            h << byte_view(reinterpret_cast<const uint8_t*>(words.data()+j*limbs),
-                           sizeof(uint32_t)*limbs);
-        result[i] = h.flush_digest();
-    }
-    return result;
 }
 
 inline Digests hash_pair(Digests left, const Digests& right) {

@@ -4,178 +4,99 @@
 
 #include <algorithm>
 #include <stdexcept>
-#ifndef __EMSCRIPTEN__
-#include <zkp/finite_field_gmp.hpp>
-#endif
+#include <limits>
 
 namespace ligero::vm::zkp::rv {
 using namespace field_arithmetic;
 
-bool F::valid() const {
-    uint64_t borrow;
-    sub(*this, p, borrow);
-    return borrow;
-}
-
 #ifndef __EMSCRIPTEN__
 mpz_class F::to_mpz() const {
     mpz_class n;
-    mpz_import(n.get_mpz_t(), 4, -1, sizeof(uint64_t), 0, 0, limb);
+    mpz_import(n.get_mpz_t(), 1, -1, sizeof(uint64_t), 0, 0, limb);
     return n;
 }
 
 F F::from_mpz(const mpz_class& x) {
-    if (x < 0 || x >= bn254_gmp::modulus)
-        throw std::invalid_argument("Noncanonical BN254 scalar");
+    if (x < 0 || mpz_sizeinbase(x.get_mpz_t(), 2) > 64)
+        throw std::invalid_argument("Noncanonical Goldilocks element");
     F result;
     mpz_export(result.limb, nullptr, -1, sizeof(uint64_t), 0, 0, x.get_mpz_t());
+    if (!result.valid()) throw std::invalid_argument("Noncanonical Goldilocks element");
     return result;
 }
+#endif
 
-F F::inv() const {
-    mpz_class result;
-    const mpz_class x = to_mpz();
-    if (!mpz_invert(result.get_mpz_t(), x.get_mpz_t(), bn254_gmp::modulus.get_mpz_t()))
-        throw std::domain_error("Cannot invert zero in BN254");
-    return from_mpz(result);
-}
-#else
 namespace {
-// The same two primitive roots of order 2^28 as src/bn254.cpp.
-constexpr F root1 = limbs(0xd34f1ed960c37c9c, 0x3215cf6dd39329c8,
-                          0x98865ea93dd31f74, 0x03ddb9f5166d18b7);
-constexpr F root2 = limbs(0x0ed3e50a414e6dba, 0xb22625f59115aba7,
-                          0x1bbe587180f34361, 0x048127174daabc26);
-constexpr size_t root_order = size_t(1) << 28;
-
-F root_of_order(F x, size_t order) {
-    for (; order < root_order; order *= 2) x *= x;
+constexpr F square_n(F x, unsigned n) {
+    while (n--) x *= x;
     return x;
 }
 
-F half(F x) {
-    for (size_t i = 0; i < 3; ++i)
-        x.limb[i] = (x.limb[i] >> 1) | (x.limb[i + 1] << 63);
-    x.limb[3] >>= 1;
-    return x;
+// 7^((p-1)/2^32), with exact order 2^32.
+constexpr F root{0x185629dcda58878cULL};
+static_assert(square_n(root, 31) == -F(1));
+
+// Power-of-two divisors d divide p−1, so d * (p - (p-1)/d) = 1 mod p.
+constexpr F inverse_size(size_t d) {
+    return F::modulus - (F::modulus - 1) / d;
 }
 } // namespace
 
 F F::inv() const {
-    if (!valid()) throw std::invalid_argument("Noncanonical BN254 scalar");
-    if (zero()) throw std::domain_error("Cannot invert zero in BN254");
-    // Binary extended GCD. Maintain u = a*x and v = b*x mod p, with
-    // canonical a and b. Variable time like the native mpz_invert path.
-    F u = *this, v = p, a = 1, b = 0;
-    const auto remove_twos = [](F& value, F& coefficient) {
-        while (!(value.limb[0] & 1)) {
-            value = half(value);
-            if (coefficient.limb[0] & 1) coefficient = add(coefficient, p);
-            coefficient = half(coefficient);
-        }
-    };
-    for (;;) {
-        remove_twos(u, a);
-        if (u == 1) return a;
-        remove_twos(v, b);
-        if (v == 1) return b;
-        uint64_t borrow;
-        const F d = sub(u, v, borrow);
-        if (borrow) {
-            v = sub(v, u, borrow);
-            b -= a;
-        } else {
-            u = d;
-            a -= b;
-        }
-    }
-}
-#endif
-
-F operator+(const F& x, const F& y) { return reduce(add(x, y), p); }
-
-F operator-(const F& x, const F& y) {
-    uint64_t borrow;
-    const F diff = sub(x, y, borrow);
-    return borrow ? add(diff, p) : diff;
-}
-
-F F::mont(const F& x, const F& y) { return reduce(mont_lazy(x, y), p); }
-F F::scaled() const { return mont(*this, r2); }
-F operator*(const F& x, const F& y) {
-#ifdef __EMSCRIPTEN__
-    // The auxiliary trace multiplies each inverse by a signed selector.
-    // Most instruction operands also fit in one limb. Avoid two full
-    // software Montgomery products for these cases on wasm32.
-    const auto small = [](const F& a) { return !(a.limb[1] | a.limb[2] | a.limb[3]); };
-    if (small(x)) {
-        if (x.limb[0] == 0) return {};
-        if (x.limb[0] == 1) return y;
-        if (small(y)) {
-            const Wide product = Wide(x.limb[0]) * y.limb[0];
-            return limbs(uint64_t(product), uint64_t(product >> 64), 0, 0);
-        }
-    }
-    if (small(y)) {
-        if (y.limb[0] == 0) return {};
-        if (y.limb[0] == 1) return x;
-    }
-    constexpr F minus_one = limbs(p.limb[0] - 1, p.limb[1], p.limb[2], p.limb[3]);
-    if (x == minus_one) return -y;
-    if (y == minus_one) return -x;
-#endif
-    return F::mont(x.scaled(), y);
+    if (!valid()) throw std::invalid_argument("Noncanonical Goldilocks element");
+    if (zero()) throw std::domain_error("Cannot invert zero in Goldilocks");
+    // x_k = x^(2^k-1). The addition chain for p-2 takes 63 squarings
+    // and 9 other multiplications, with identical steps in native and Wasm.
+    const F x = *this;
+    const F x2 = x * x * x;
+    const F x3 = x2 * x2 * x;
+    const F x6 = square_n(x3, 3) * x3;
+    const F x12 = square_n(x6, 6) * x6;
+    const F x24 = square_n(x12, 12) * x12;
+    const F x30 = square_n(x24, 6) * x6;
+    const F x31 = x30 * x30 * x;
+    const F y = square_n(x31, 32) * x31;
+    return y * y * x;
 }
 
 void batch_inverse(std::span<F> values) {
     if (values.empty()) return;
     check_elements(values);
     std::vector<F> prefix(values.size());
-    F product = F(1).scaled();
-    // Before index i, product = R^(1-i) times the product of values[0..i).
-    for (size_t i = 0; i < values.size(); ++i) {
+    F product = values.front();
+    for (size_t i = 1; i < values.size(); ++i) {
         prefix[i] = product;
-        product = F::mont(product, values[i]);
+        product *= values[i];
     }
-    // The reverse pass cancels all R factors. Zero is rejected here before
-    // overwriting any input.
+    // Reject a zero denominator before overwriting any input.
     F reciprocal = product.inv();
-    for (size_t i = values.size(); i-- > 0;) {
+    for (size_t i = values.size() - 1; i > 0; --i) {
         const F x = values[i];
-        values[i] = F::mont(reciprocal, prefix[i]);
-        reciprocal = F::mont(reciprocal, x);
+        values[i] = reciprocal * prefix[i];
+        reciprocal *= x;
     }
+    values.front() = reciprocal;
 }
 
 Codec::Codec(size_t k) : k_(k) {
-#ifdef __EMSCRIPTEN__
-    if (!std::has_single_bit(k) || k > root_order / 4)
-        throw std::invalid_argument("Unsupported BN254 packing size");
+    if (!std::has_single_bit(k) || k > (uint64_t{1} << 30) ||
+        k > std::numeric_limits<size_t>::max() / 4)
+        throw std::invalid_argument("Unsupported Goldilocks packing size");
     const size_t n = 4 * k;
-    const F w2k = root_of_order(root1, 2*k), wk = w2k*w2k;
-    const F wn = root_of_order(root2, n);
-#else
-    if (!std::has_single_bit(k) ||
-        k > (size_t{1} << bn254_gmp::root1_pow2_degree) / 2 ||
-        k > (size_t{1} << bn254_gmp::root2_pow2_degree) / 4)
-        throw std::invalid_argument("Unsupported BN254 packing size");
-
-    const size_t n = 4 * k;
-    const auto [a, b, c] = bn254_gmp::generate_omegas(k, n);
-    const F wk = F::from_mpz(a), w2k = F::from_mpz(b), wn = F::from_mpz(c);
-#endif
+    const F wn = square_n(root, 32 - std::countr_zero(n));
+    const F w2k = wn * wn, wk = w2k * w2k;
     const F shift = 7;
-    F shift_n = shift;
-    for (size_t m = 1; m < n; m *= 2) shift_n *= shift_n;
-    if (shift_n == 1) throw std::logic_error("Overlapping message and codeword domains");
+    if (square_n(shift, std::countr_zero(n)) == 1)
+        throw std::logic_error("Overlapping message and codeword domains");
 
-    inv_2k_ = powers(w2k.inv(), k);
+    const F inv_n = wn.inv();
+    inv_2k_ = powers(inv_n * inv_n, k);
     fwd_n_ = powers(wn, n / 2);
-    shift_k_ = powers(shift, k, F(k).inv(), true);
-    shift_2k_ = powers(shift, 2 * k, F(2 * k).inv(), true);
-    inv_n_ = powers(wn.inv(), n / 2);
+    shift_k_ = powers(shift, k, inverse_size(k), true);
+    shift_2k_ = powers(shift, 2 * k, inverse_size(2 * k), true);
+    inv_n_ = powers(inv_n, n / 2);
     fwd_k_ = powers(wk, k / 2);
-    unshift_ = powers(shift.inv(), 2 * k, F(n).inv(), true);
+    unshift_ = powers(shift.inv(), 2 * k, inverse_size(n), true);
 }
 
 std::vector<F> Codec::gpu_factors() const {
@@ -183,16 +104,8 @@ std::vector<F> Codec::gpu_factors() const {
     result.reserve(k_ / 2 + fwd_n_.size() + k_);
     for (size_t i = 0; i < k_ / 2; ++i) result.push_back(inv_2k_[2 * i]);
     result.insert(result.end(), fwd_n_.begin(), fwd_n_.end());
-    // CPU shift factors follow the bit-reversed order of DIF output.
-    for (size_t i = 0, j = 0; i < k_; ++i) {
-        result.push_back(shift_k_[j]);
-        size_t bit = k_ / 2;
-        while (j & bit) {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j ^= bit;
-    }
+    // Keep the DIF permutation. Adjacent GPU lanes read adjacent factors.
+    result.insert(result.end(), shift_k_.begin(), shift_k_.end());
     return result;
 }
 
@@ -208,7 +121,7 @@ void Codec::encode(std::span<const F> src, std::span<F> dst) const {
     // each coefficient. The first DIT stages simply copy that coefficient.
     const size_t copies = dst.size() / m;
     for (size_t i = m; i-- > 0;) {
-        const F x = mont_lazy(shift[i], dst[i]);
+        const F x = shift[i] * dst[i];
         std::fill_n(dst.data() + i * copies, copies, x);
     }
     forward(dst, fwd_n_, copies);
@@ -233,9 +146,9 @@ void Codec::gather(std::span<const F> raw, std::span<const size_t> indices,
     for (size_t block = 0; block < n / tile; ++block) {
         for (size_t i = 0; i < tile; i += 4) {
             const size_t j = (block * tile + i) / 4;
-            std::fill_n(local.data() + i, 4, mont_lazy(shift_k_[j], coeff[j]));
+            std::fill_n(local.data() + i, 4, shift_k_[j] * coeff[j]);
         }
-        forward_lazy(local, fwd_n_, 4);
+        forward(local, fwd_n_, 4);
         for (size_t i = 0; i < count; ++i)
             work[block * count + i] = local[indices[i] & (tile - 1)];
     }
@@ -254,13 +167,11 @@ void Codec::gather(std::span<const F> raw, std::span<const size_t> indices,
             const F* left = work.data() + 2 * pair * count;
             F* dst = work.data() + pair * count;
             for (size_t i = 0; i < count; ++i) {
-                const auto x = reduce(left[i], two_p);
-                const auto y = mont_lazy(local[i], left[i + count]);
-                dst[i] = add(x, y);
+                dst[i] = left[i] + local[i] * left[i + count];
             }
         }
     }
-    for (size_t i = 0; i < count; ++i) out[i] = reduce(reduce(work[i], two_p), p);
+    std::copy_n(work.begin(), count, out.begin());
 }
 
 void Codec::decode(std::span<const F> src, std::span<F> dst, size_t bound) const {
@@ -270,17 +181,17 @@ void Codec::decode(std::span<const F> src, std::span<F> dst, size_t bound) const
     std::vector<F> coeff(src.begin(), src.end());
     inverse(coeff, inv_n_);
     // High-degree coefficients have a nonzero low bit (or two) after bit
-    // reversal. Lazy zeroes may be represented by either 0 or p.
+    // reversal.
     const size_t mask = src.size() / bound - 1;
     for (size_t i = 0; i < coeff.size(); ++i) {
-        if ((i & mask) && !coeff[i].zero() && coeff[i] != p)
+        if ((i & mask) && !coeff[i].zero())
             throw std::runtime_error("Batch polynomial exceeds degree bound");
     }
     for (size_t j = 0; j < k_; ++j) {
         // Fold modulo X^K - 1 before evaluating on the K message points.
-        F x = mont_lazy(unshift_[2 * j], coeff[4 * j]);
+        F x = unshift_[2 * j] * coeff[4 * j];
         if (bound == 2 * k_)
-            x = add(x, mont_lazy(unshift_[2 * j + 1], coeff[4 * j + 2]));
+            x += unshift_[2 * j + 1] * coeff[4 * j + 2];
         dst[j] = x;
     }
     forward(dst, fwd_k_, 1);

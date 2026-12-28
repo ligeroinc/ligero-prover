@@ -30,7 +30,7 @@ int main(int argc, char** argv) {
         return v;
     };
     auto pair = [&](const F& x, const F& y) {
-        check(x*y == F::mont(x.scaled(), y));
+        check((x+y)-y == x && (x*y).valid());
         if (!x.zero()) {
             auto inv = x.inv();
             check(inv*x == 1);
@@ -38,7 +38,7 @@ int main(int argc, char** argv) {
         }
         for (auto v : {x+y, x-y, x*y}) emit(v);
     };
-    const std::array edge{F(0), F(1), -F(1), F(2), -F(2), F(UINT64_MAX), -F(UINT64_MAX)};
+    const std::array edge{F(0), F(1), -F(1), F(2), -F(2), F(UINT64_MAX), -F(UINT64_MAX), F(1ULL << 32), -F(1ULL << 32)};
     for (auto x : edge)
         for (auto y : edge) pair(x, y);
     for (size_t i = 0; i < 1000; ++i) {

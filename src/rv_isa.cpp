@@ -164,6 +164,10 @@ struct Isa {
         const uint64_t product = uint64_t(s.a) * s.b;
         V low = bounded(uint32_t(product));
         V high = bounded(product >> 32);
+        // The largest unsigned product is (2^32-1)^2. Excluding high=2^32-1
+        // also keeps the reconstructed low + 2^32*high strictly below p.
+        const E headroom = base - 1 - high;
+        c.eq(c.mul(headroom, c.inverse_or_zero(headroom)), 1);
         c.eq(c.mul(p.a, p.b), low + base * high);
         write({MUL}, low);
         write({MULHU}, high);

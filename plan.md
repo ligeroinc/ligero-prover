@@ -8,6 +8,8 @@ This is a research implementation inspired by [Jolt's division of responsibiliti
 
 ## Progress and restart point
 
+**Goldilocks branch** — The [new RV32IM format](docs/rv-protocol.md) uses 8-byte elements, two sets of code, linear and quadratic tests, and two independently compressed LogUp triples per query. The CPU and hardware suites passed 25/25 and 32/32. [Two final 10M runs per backend](docs/rv-goldilocks.md) reached aggregate rates of 465,675 instructions/s natively and 251,159 in Chrome, with peak measured RSS below 1.56 GB. All proofs verified independently. Results below this point describe the earlier BN254 implementation at `a583649`.
+
 **State** — All seven phases completed on 2026-12-28. CPU 20/20, hardware 26/26, all 12 benchmark proofs independently verified. Highest footprint 1,391,969,744 bytes and highest RSS 1,004,978,176 bytes.
 
 **10M follow-up completed** — The [native and browser profile](docs/rv-10m-profile.md) records all seven 10M proofs, including the original WebGPU measurement. All passed fresh CPU verification. Updated suites passed 25/25 CPU and 31/31 hardware checks. The fastest native proof used 13-bit range checks, took 353.42 s across the proving passes and reached 1,244,972,352 bytes of peak footprint. The highest sampled 10M Chrome footprint was 1,619,439,232 bytes. Browser timings varied across repeats. All four shorter comparison proofs also verified.

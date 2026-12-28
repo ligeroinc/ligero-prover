@@ -53,18 +53,31 @@ option(LIGERO_BATCH_WEBGPU "Enable native Dawn acceleration for batch proving" O
 if(LIGERO_BATCH_WEBGPU)
   find_package(Dawn CONFIG REQUIRED)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    shader/bigint.wgsl.in shader/bn254fr.wgsl.in shader/rv_radix.wgsl)
+    shader/bigint.wgsl.in shader/bn254fr.wgsl.in shader/batch_butterflies.wgsl
+    shader/rv_goldilocks.wgsl shader/rv_butterflies.wgsl shader/rv_radix.wgsl
+    shader/batch_sha256.wgsl)
   file(READ shader/bigint.wgsl.in LIGETRON_WGSL_BIGINT_CONTENT)
   file(READ shader/bn254fr.wgsl.in LIGETRON_WGSL_BN254FR_CONTENT)
-  # Keep the edit-distance and reference RV pipelines on the original shader.
+  # BN254 lazy-reduction butterflies remain specific to edit distance.
+  set(NTT_FIELD "${LIGETRON_WGSL_BIGINT_CONTENT}
+${LIGETRON_WGSL_BN254FR_CONTENT}
+var<private> powmod_table : array<bigint, 32>;")
+  file(READ shader/batch_butterflies.wgsl NTT_BUTTERFLIES)
   set(BATCH_NTT_THREADS 128)
   set(RV_NTT_RADIX "")
   configure_file(shader/batch_ntt.wgsl.in shader/batch_ntt.wgsl @ONLY)
+  file(READ shader/rv_goldilocks.wgsl RV_GOLDILOCKS)
+  set(NTT_FIELD "${RV_GOLDILOCKS}
+alias bigint = Gold;")
+  file(READ shader/rv_butterflies.wgsl NTT_BUTTERFLIES)
+  configure_file(shader/batch_ntt.wgsl.in shader/rv_ntt256.wgsl @ONLY)
   set(BATCH_NTT_THREADS 256)
   file(READ shader/rv_radix.wgsl RV_NTT_RADIX)
   configure_file(shader/batch_ntt.wgsl.in shader/rv_ntt512.wgsl @ONLY)
   configure_file(shader/batch_tests.wgsl.in shader/batch_tests.wgsl @ONLY)
   configure_file(shader/batch_sha256.wgsl shader/batch_sha256.wgsl COPYONLY)
+  file(READ shader/batch_sha256.wgsl BATCH_SHA256)
+  configure_file(shader/rv_sha256.wgsl.in shader/rv_sha256.wgsl @ONLY)
 
   add_library(batch_webgpu STATIC src/batch_webgpu.cpp)
   target_compile_definitions(batch_webgpu PRIVATE
@@ -90,7 +103,7 @@ if(LIGERO_BATCH_WEBGPU)
     --instances 3 --workers 2 --packing 16384 --proof test_batch_seven_rows.pb)
 endif()
 
-# Independent RV32IM protocol, sharing the field modulus and digest utilities.
+# Independent RV32IM protocol over Goldilocks, sharing the digest utilities.
 add_library(rv_field STATIC src/rv_field.cpp src/rv_team.cpp)
 target_link_libraries(rv_field PUBLIC batch_field)
 add_library(rv_machine STATIC src/rv_machine.cpp)
@@ -120,7 +133,7 @@ target_link_libraries(rv_trace PUBLIC rv_circuit Threads::Threads)
 add_executable(rv_counts benchmarks/rv_counts.cpp)
 target_link_libraries(rv_counts PRIVATE rv_trace)
 add_test(NAME rv_counts COMMAND rv_counts --steps 10000000 --block 3444 --packing 131072 --limb 8)
-set_tests_properties(rv_counts PROPERTIES PASS_REGULAR_EXPRESSION "fields.:2800503386")
+set_tests_properties(rv_counts PROPERTIES PASS_REGULAR_EXPRESSION "fields.:3940679408")
 add_test(NAME rv_counts_wide COMMAND rv_counts --steps 10000000 --block 3964 --packing 131072 --limb 8 --range-limb 13)
 set_tests_properties(rv_counts_wide PROPERTIES PASS_REGULAR_EXPRESSION "gap_ranges_per_slot.:8")
 add_library(rv_protocol STATIC src/rv_protocol.cpp)
