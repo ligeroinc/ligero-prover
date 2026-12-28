@@ -39,7 +39,8 @@ int main(int argc,char** argv) try {
     if(argc<2 || std::string_view(argv[1])=="--help") {
         std::cout<<"riscv_batch fixture|trace|describe|prove|verify --elf guest.elf --io runs.txt "
             "--steps N [--runs 1] [--block 256] [--packing 8192] [--limb 8] [--range-limb 8|13] "
-            "[--workers 8] [--backend cpu|webgpu] [--proof guest.rv]\n";
+            "[--workers 8] [--backend cpu|webgpu] [--ntt base|shared512|radix4|radix8] [--proof guest.rv]\n"
+            "WebGPU defaults to radix4 with 512-element tiles (base for packing 256).\n";
         return argc<2;
     }
     std::string action=argv[1];
@@ -75,6 +76,12 @@ int main(int argc,char** argv) try {
     auto range_limb=number(take("--range-limb","8"));
     auto backend=take("--backend","cpu");
     Options opt{number(take("--packing","8192")),number(take("--workers","8")),backend=="webgpu"};
+    if(!opt.gpu && args.contains("--ntt"))
+        throw std::invalid_argument("--ntt requires prove --backend webgpu");
+    auto ntt=take("--ntt",default_ntt_name(opt.k));
+    opt.ntt=parse_ntt(ntt);
+    if(opt.gpu && opt.ntt!=NttVariant::base && opt.k<512)
+        throw std::invalid_argument("512-element NTT variants require packing >=512");
     auto path=take("--proof","guest.rv");
     if(!args.empty() || path==elf || path==io || (backend!="cpu" && !opt.gpu) ||
        (action!="prove" && opt.gpu) || !opt.workers || opt.workers>8)
@@ -112,6 +119,8 @@ int main(int argc,char** argv) try {
         m=prove(job,opt,path);
         std::cout<<" window="<<m.window<<" commit="<<m.commit<<" reciprocal="<<m.reciprocal
                  <<" tests="<<m.tests<<" open="<<m.open<<" bytes="<<m.bytes<<std::flush;
+        if(opt.gpu) std::cout<<" ntt="<<ntt<<" ntt_dispatches="<<m.ntt_dispatches
+                              <<" opening_prefix="<<m.opening_prefix<<std::flush;
         if(opt.gpu) std::cerr<<"WebGPU "<<m.adapter<<'\n';
     } else if(action!="verify") throw std::invalid_argument("unknown action");
     auto time=Clock::now();

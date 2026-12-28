@@ -12,6 +12,7 @@
 #include <zkp/batch/protocol.hpp>
 #endif
 #include <zkp/rv/field.hpp>
+#include <zkp/rv/ntt.hpp>
 
 namespace ligero::vm::zkp::rv {
 
@@ -25,7 +26,10 @@ public:
     explicit GPU(const Codec& codec);
     void next_family();
 #else
-    explicit GPU(size_t k);
+    explicit GPU(size_t k) : GPU(k, parse_ntt(default_ntt_name(k))) {}
+    GPU(size_t k, NttVariant variant);
+    size_t ntt_dispatches() const;
+    size_t opening_prefix() const;
 #endif
     ~GPU();
     const std::string& adapter() const;

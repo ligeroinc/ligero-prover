@@ -335,7 +335,7 @@ struct Engine : Layout {
 #ifdef __EMSCRIPTEN__
         if(opt.gpu) gpu=std::make_unique<GPU>(codec);
 #else
-        if(opt.gpu) gpu=std::make_unique<GPU>(k);
+        if(opt.gpu) gpu=std::make_unique<GPU>(k,opt.ntt);
 #endif
 #else
         require(!opt.gpu,"native WebGPU unavailable in CPU build");
@@ -788,7 +788,13 @@ static Metrics run(const Job& job,Options options,const std::filesystem::path& f
 #endif
     Engine p(options);
 #ifdef LIGERO_BATCH_WEBGPU
-    if(p.gpu) m.adapter=p.gpu->adapter();
+    if(p.gpu) {
+        m.adapter=p.gpu->adapter();
+#ifndef __EMSCRIPTEN__
+        m.ntt_dispatches=p.gpu->ntt_dispatches();
+        m.opening_prefix=p.gpu->opening_prefix();
+#endif
+    }
 #endif
     Private prover;
     prover.hooks=hooks;

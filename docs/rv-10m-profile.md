@@ -100,6 +100,8 @@ I also ran four [short controls](rv-chrome-control.csv) in separate Chrome profi
 
 ## Where to optimize next
 
+The [subsequent NTT benchmark](rv-ntt.md) implements and measures the first item on both backends.
+
 1. **Reduce repeated transforms.** Benchmark fusing adjacent global butterfly stages of the [BN254 NTT](../shader/batch_ntt.wgsl.in) on the same tile. The existing kernel already fuses 256-point local work. Measure dispatch count and the full test and opening passes, since additional registers or workgroup memory could reduce throughput.
 2. **Keep the reciprocal tile on the GPU.** Today each of three passes maps the stripe products for a CPU batch inverse, then maps the entire reciprocal array. Write the signed auxiliary rows directly into a reusable device tile with the existing selectors and padding. Keep the much smaller stripe round trip initially. Verify the sampled columns and masks against CPU generation. This removes the bulk readback and avoids uploading the same reciprocals again.
 3. **Overlap replay and uploads within a byte budget.** Try a second 16 MiB input buffer while retaining one 64 MiB encoding buffer. Use completion fences before reusing each buffer, monitor the complete process tree, and revert if staging allocations consume the margin. Keep coefficients resident and regenerate witness rows. The transcript derives challenges after the commitments and selects columns after the tests, requiring separate passes.
@@ -138,12 +140,12 @@ ctest --test-dir build/batch-gpu --output-on-failure
 bash browser/build.sh
 build/batch/rv_counts --steps 10000000 --packing 131072 --limb 8 --block 3444
 build/batch/rv_counts --steps 10000000 --packing 131072 --limb 8 --block 3964 --range-limb 13
-python3 -B benchmarks/rv_browser.py --steps 10000000 --packing 131072 --limb 8 --workers 8 --block 3444
-python3 -B benchmarks/rv_sweep.py --label device --cases 10m --backends webgpu
-python3 -B benchmarks/rv_sweep.py --range-limb 13 --plan --cases 10m --backends webgpu
-python3 -B benchmarks/rv_browser.py --steps 10000000 --packing 131072 --limb 8 --workers 8 --block 3964 --range-limb 13
-python3 -B benchmarks/rv_browser.py --steps 10000000 --packing 131072 --limb 8 --workers 8 --block 3964 --range-limb 13 --repeat
-python3 -B benchmarks/rv_browser.py --steps 10000000 --packing 131072 --limb 8 --workers 8 --block 3444 --repeat
+python3 -B benchmarks/rv_browser.py --ntt base --steps 10000000 --packing 131072 --limb 8 --workers 8 --block 3444
+python3 -B benchmarks/rv_sweep.py --ntt base --label device --cases 10m --backends webgpu
+python3 -B benchmarks/rv_sweep.py --ntt base --range-limb 13 --plan --cases 10m --backends webgpu
+python3 -B benchmarks/rv_browser.py --ntt base --steps 10000000 --packing 131072 --limb 8 --workers 8 --block 3964 --range-limb 13
+python3 -B benchmarks/rv_browser.py --ntt base --steps 10000000 --packing 131072 --limb 8 --workers 8 --block 3964 --range-limb 13 --repeat
+python3 -B benchmarks/rv_browser.py --ntt base --steps 10000000 --packing 131072 --limb 8 --workers 8 --block 3444 --repeat
 python3 -B benchmarks/rv_profile.py --control --repeats
 ```
 

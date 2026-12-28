@@ -21,10 +21,42 @@ async function shader(name) {
     return response.text();
 }
 
-export async function createGPU(k, factors, heap) {
+// Match the native NTT plan. A fused global kernel takes the smallest
+// butterfly distance in its group. DIF visits those distances in descending
+// order, DIT in ascending order. The final partial group uses a smaller radix.
+function nttPlan(k, variant) {
+    check(["base", "shared512", "radix4", "radix8"].includes(variant), "unknown NTT");
+    const tile = variant === "base" ? 256 : 512;
+    check(k >= tile, "packing too small for " + variant);
+    const maxRadix = variant === "radix8" ? 8 : variant === "radix4" ? 4 : 2;
+    const steps = [], n = 4 * k;
+    function global(direction, length, h, radix) {
+        const entry = direction + (radix === 2 ? "_pass" : "_radix" + radix);
+        steps.push({entry, h, x: length / tile});
+    }
+    for (let span = k; span > tile;) {
+        const radix = Math.min(maxRadix, span / tile);
+        span /= radix;
+        global("inverse", k, span, radix);
+    }
+    steps.push({entry: "inverse_local", h: 0, x: k / tile},
+               {entry: "forward_local", h: 0, x: n / tile});
+    // Sampled openings always switch to the pruned path at 512 points.
+    if (tile === 256) global("forward", n, 256, 2);
+    const prefix = steps.length;
+    for (let h = 512; h < n;) {
+        const radix = Math.min(maxRadix, n / h);
+        global("forward", n, h, radix);
+        h *= radix;
+    }
+    return {tile, steps, prefix};
+}
+
+export async function createGPU(k, factors, heap, variant = k === 256 ? "base" : "radix4") {
     const start = performance.now();
     check(navigator.gpu, "requires WebGPU in a secure context");
     check(k >= 256 && k <= 131072 && Number.isInteger(Math.log2(k)), "invalid K");
+    const transform = nttPlan(k, variant);
     check(factors.byteLength === cell * 7 * k / 2, "wrong factor count");
     const adapter = await navigator.gpu.requestAdapter({powerPreference: "high-performance"});
     check(adapter, "no adapter");
@@ -40,7 +72,11 @@ export async function createGPU(k, factors, heap) {
         const limits = gpu.limits;
         check(limits.maxBufferSize >= maxEncoded && limits.maxStorageBufferBindingSize >= maxEncoded &&
               limits.maxComputeWorkgroupsPerDimension >= groups(maxEncoded / cell), "device limits");
-        const result = await build(gpu, k, factors, heap, timers);
+        const threads = transform.tile / 2;
+        check(limits.maxComputeWorkgroupStorageSize >= transform.tile * cell &&
+              limits.maxComputeWorkgroupSizeX >= threads &&
+              limits.maxComputeInvocationsPerWorkgroup >= threads, "NTT workgroup limits");
+        const result = await build(gpu, k, factors, heap, timers, variant, transform);
         result.stats.initMs = performance.now() - start;
         return {...result, info, adapter: name || "WebGPU (adapter name withheld)"};
     } catch (e) {
@@ -49,9 +85,10 @@ export async function createGPU(k, factors, heap) {
     }
 }
 
-async function build(gpu, k, factors, heap, timers) {
+async function build(gpu, k, factors, heap, timers, variant, {tile, steps, prefix}) {
     const n = 4 * k, row = n * cell;
     const stats = {
+        ntt: variant, nttDispatches: steps.length, openingPrefix: prefix,
         timestamps: timers, calls: {}, wallMs: {}, gpuMs: {}, gpuPasses: {}, invalidTimestamps: 0,
         bytesUploaded: 0, bytesDownloaded: 0, cacheHits: 0, submissions: 0,
         gpuBufferBytes: 0, peakGPUBufferBytes: 0, fallbackScratchBytes: 0,
@@ -62,8 +99,9 @@ async function build(gpu, k, factors, heap, timers) {
     gpu.lost.then(info => { if (!closed) failure ||= info.message || "device lost"; });
     function healthy() { check(!failure && !closed, failure || "device closed"); }
     gpu.pushErrorScope("validation");
+    const nttShader = tile === 256 ? "batch_ntt" : "rv_ntt512";
     const [ntt, sha, rv, sampling] = await Promise.all(
-        ["batch_ntt", "batch_sha256", "rv_tests", "batch_tests"].map(async label => {
+        [nttShader, "batch_sha256", "rv_tests", "batch_tests"].map(async label => {
             const module = gpu.createShaderModule({label, code: await shader(label)});
             const diagnostics = await module.getCompilationInfo();
             const errors = diagnostics.messages.filter(m => m.type === "error");
@@ -78,10 +116,10 @@ async function build(gpu, k, factors, heap, timers) {
     const pipeline = (module, entryPoint) => gpu.createComputePipelineAsync({
         label: entryPoint, layout: module === ntt ? layout : "auto", compute: {module, entryPoint}
     });
-    const [inverse, inverseLocal, forwardLocal, forward, hashWitness, hashPair,
+    const entries = new Set(steps.map(step => step.entry));
+    const [kernels, hashWitness, hashPair,
            openColumns, evaluate, products, reciprocals, gatherAll] = await Promise.all([
-        pipeline(ntt, "inverse_pass"), pipeline(ntt, "inverse_local"),
-        pipeline(ntt, "forward_local"), pipeline(ntt, "forward_pass"),
+        Promise.all(Array.from(entries, async entry => [entry, await pipeline(ntt, entry)])),
         pipeline(sha, "hash_witness"), pipeline(sha, "hash_pair"),
         pipeline(rv, "open_columns"), pipeline(rv, "evaluate"),
         pipeline(rv, "products"), pipeline(rv, "reciprocals"), pipeline(sampling, "gather")
@@ -218,20 +256,15 @@ async function build(gpu, k, factors, heap, timers) {
         dispatch(pass, kernel, bind(kernel, resources, first), groups(items));
         pass.end();
     }
-    const plan = [], opening = [];
+    const byEntry = new Map(kernels), opening = [];
     function uniform(h) {
         return upload("transform configuration", new Uint32Array([k, n, h, 0]), usage.UNIFORM);
     }
-    function step(kernel, len, h) {
+    const plan = steps.map(({entry, h, x}) => {
+        const kernel = byEntry.get(entry);
         const group = bind(kernel, [[input], [encoded], [roots], [uniform(h)]]);
-        plan.push({kernel, group, x: len / 256});
-    }
-    for (let h = k / 2; h >= 256; h /= 2) step(inverse, k, h);
-    step(inverseLocal, k, 0);
-    step(forwardLocal, n, 0);
-    step(forward, n, 256);
-    const prefix = plan.length;
-    for (let h = 512; h < n; h *= 2) step(forward, n, h);
+        return {kernel, group, x};
+    });
     for (let size = 1024; size <= n; size *= 2) opening.push(uniform(size));
     const error = await gpu.popErrorScope();
     check(!error, error?.message);

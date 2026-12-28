@@ -5,6 +5,7 @@ import ctypes as ct
 import http.server
 import json
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess
@@ -70,7 +71,7 @@ def launch(opts, params, guest_args, proof):
     }
     for path in ASSETS.glob("*.js"):
         assets["/" + path.name] = path, "text/javascript"
-    for name in ("batch_ntt", "batch_tests", "batch_sha256", "rv_tests"):
+    for name in ("batch_ntt", "rv_ntt512", "batch_tests", "batch_sha256", "rv_tests"):
         assets[f"/shader/{name}.wgsl"] = BASE / f"build/batch-gpu/shader/{name}.wgsl", "text/plain"
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -181,16 +182,26 @@ def main():
     parser.add_argument("--packing", type=int, default=131072)
     parser.add_argument("--limb", type=int, default=8)
     parser.add_argument("--range-limb", type=int, choices=(8, 13), default=8)
+    parser.add_argument("--ntt", choices=("base", "shared512", "radix4", "radix8"),
+                        help="default: radix4 with 512-element tiles, base at packing 256")
+    parser.add_argument("--label", help="append a label to the fixture, proof and result filenames")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--timeout", type=int, default=7200)
     parser.add_argument("--repeat", action="store_true", help="keep a second run alongside the first")
     opt = parser.parse_args()
+    expected_ntt = opt.ntt or ("base" if opt.packing == 256 else "radix4")
+    if expected_ntt != "base" and opt.packing < 512:
+        parser.error("the selected NTT requires --packing of at least 512")
+    if opt.label is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", opt.label):
+        parser.error("--label must contain letters, digits or hyphens and start with a letter or digit")
     WEB.mkdir(parents=True, exist_ok=True)
     name = "probe" if opt.probe else f"loop-{opt.steps}-{opt.block}-{opt.packing}-{opt.limb}-{opt.workers}"
     if opt.range_limb != 8:
         name += f"-range{opt.range_limb}"
     if opt.repeat:
         name += "-repeat"
+    if opt.label:
+        name += "-" + opt.label
     args = ["--elf", str(WEB / (name + ".elf")), "--io", str(WEB / (name + ".txt")),
             "--steps", str(opt.steps)]
     subprocess.run([NATIVE, "fixture", *args], check=True)
@@ -201,12 +212,17 @@ def main():
         [NATIVE, "describe", *args], text=True).split())
     params = dict(steps=opt.steps, block=opt.block, k=opt.packing, limb=opt.limb, workers=opt.workers,
                   rangeLimb=opt.range_limb, maxBytes=int(layout["fixed_bytes"])+2*192*19*32, probe=opt.probe)
+    # Exercise the browser's own default when the user didn't specify a mode.
+    if opt.ntt is not None:
+        params["ntt"] = opt.ntt
     proof = WEB / (name + ".rv")
     if shutil.disk_usage(WEB).free < params["maxBytes"] + (2 << 30):
         raise RuntimeError("insufficient scratch disk")
     data = launch(opt, params, args, proof)
     if opt.probe:
         return
+    if data["gpu"]["ntt"] != expected_ntt:
+        raise RuntimeError("browser used a different NTT")
     for field in ("queries", "fields", "triples", "base_rows", "aux_rows"):
         if int(data["metrics"][field]) != int(layout[field]):
             raise RuntimeError("circuit shape changed: " + field)

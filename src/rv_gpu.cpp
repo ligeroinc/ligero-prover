@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 
@@ -46,7 +47,7 @@ struct GPU::Impl {
     Instance instance;
     Device device;
     Queue queue;
-    const uint32_t k, n;
+    const uint32_t k, n, tile;
     const size_t row_bytes;
     Buffer input, encoded, aggregate, readback, roots;
     std::vector<Dispatch> transform;
@@ -114,6 +115,9 @@ struct GPU::Impl {
         queue = device.GetQueue();
         Limits limits;
         if (device.GetLimits(&limits) != Status::Success ||
+            tile * cell > limits.maxComputeWorkgroupStorageSize ||
+            tile / 2 > limits.maxComputeInvocationsPerWorkgroup ||
+            tile / 2 > limits.maxComputeWorkgroupSizeX ||
             max_encoded / row_bytes > limits.maxComputeWorkgroupsPerDimension ||
             groups(max_encoded / cell) > limits.maxComputeWorkgroupsPerDimension ||
             max_encoded > limits.maxStorageBufferBindingSize ||
@@ -194,8 +198,8 @@ struct GPU::Impl {
         return group;
     }
 
-    void init_ntt() {
-        const auto module = shader("batch_ntt.wgsl");
+    void init_ntt(NttVariant mode) {
+        const auto module = shader(tile == 256 ? "batch_ntt.wgsl" : "rv_ntt512.wgsl");
         using enum BufferBindingType;
         const BufferBindingType types[] = {Storage, Storage, ReadOnlyStorage, Uniform};
         BindGroupLayoutEntry entries[4];
@@ -208,17 +212,19 @@ struct GPU::Impl {
         auto layout = device.CreateBindGroupLayout(&bg_desc);
         PipelineLayoutDescriptor desc{.bindGroupLayoutCount = 1, .bindGroupLayouts = &layout};
         auto pl = device.CreatePipelineLayout(&desc);
-        const auto inv = pipeline(module, "inverse_pass", pl);
-        const auto inv_local = pipeline(module, "inverse_local", pl);
-        const auto fwd_local = pipeline(module, "forward_local", pl);
-        const auto fwd = pipeline(module, "forward_pass", pl);
+        // Compile only the distinct pipelines actually used at this packing.
+        std::map<std::string_view, ComputePipeline> pipelines;
+        const uint32_t max_radix = mode == NttVariant::radix8 ? 8 :
+                                   mode == NttVariant::radix4 ? 4 : 2;
 
         batch::Words factors;
         batch::append(factors, batch::Encoding(k).montgomery_factors(k));
         roots = upload<uint32_t>(factors);
         // The row count only controls dispatch Y. Reuse this plan for all
         // tile heights, including a short final tile.
-        auto pass = [&](ComputePipeline kernel, uint32_t length, uint32_t h) {
+        auto pass = [&](const char* entry, uint32_t length, uint32_t h) {
+            auto& kernel = pipelines[entry];
+            if (!kernel) kernel = pipeline(module, entry, pl);
             const uint32_t params[] = {k, n, h, 0};
             auto cfg = upload<uint32_t>(params, BufferUsage::Uniform);
             auto group = bind(layout, {
@@ -226,21 +232,40 @@ struct GPU::Impl {
                 {.binding = 1, .buffer = encoded},
                 {.binding = 2, .buffer = roots},
                 {.binding = 3, .buffer = cfg}});
-            transform.push_back({kernel, group, length / 256});
+            transform.push_back({kernel, group, length / tile});
         };
-        for (uint32_t h = k / 2; h >= 256; h /= 2) pass(inv, k, h);
-        pass(inv_local, k, 0);
-        pass(fwd_local, n, 0);
-        pass(fwd, n, 256);
+        // Each fused group covers a power-of-two radix. Its uniform h is
+        // the smallest butterfly distance, even for descending inverse DIF.
+        auto global = [&](bool inverse, uint32_t h, uint32_t radix) {
+            const char* entry = radix == 8 ? (inverse ? "inverse_radix8" : "forward_radix8") :
+                                radix == 4 ? (inverse ? "inverse_radix4" : "forward_radix4") :
+                                             (inverse ? "inverse_pass" : "forward_pass");
+            pass(entry, inverse ? k : n, h);
+        };
+        for (uint32_t span = k; span > tile;) {
+            const uint32_t radix = std::min(max_radix, span / tile);
+            span /= radix;
+            global(true, span, radix);
+        }
+        pass("inverse_local", k, 0);
+        pass("forward_local", n, 0);
+        // All paths hand identical 512-point subtransforms to open_columns.
+        if (tile == 256) global(false, 256, 2);
         opening_prefix = transform.size();
-        for (uint32_t h = 512; h < n; h *= 2) pass(fwd, n, h);
+        for (uint32_t h = 512; h < n;) {
+            const uint32_t radix = std::min(max_radix, n / h);
+            global(false, h, radix);
+            h *= radix;
+        }
         for (uint32_t span = 1024; span <= n; span *= 2) {
             const uint32_t cfg[] = {k, n, span, 0};
             opening_configs.push_back(upload<uint32_t>(cfg, BufferUsage::Uniform));
         }
     }
 
-    explicit Impl(size_t packing) : k(packing), n(4 * k), row_bytes(cell * n) {
+    Impl(size_t packing, NttVariant mode)
+        : k(packing), n(4 * k), tile(mode == NttVariant::base ? 256 : 512), row_bytes(cell * n) {
+        if (packing < tile) throw std::invalid_argument("NTT tile exceeds packing");
         if (packing < 256 || packing > 131072 || !std::has_single_bit(packing))
             throw std::invalid_argument("WebGPU packing must be a power of two in [256,131072]");
         init_device();
@@ -248,7 +273,7 @@ struct GPU::Impl {
         encoded = buffer(max_encoded);
         readback = buffer(max_raw, staging);
         aggregate = buffer(3 * row_bytes);
-        init_ntt();
+        init_ntt(mode);
         auto sha = shader("batch_sha256.wgsl");
         hash = pipeline(sha, "hash_witness");
         pair = pipeline(sha, "hash_pair");
@@ -486,7 +511,9 @@ struct GPU::Impl {
     }
 };
 
-GPU::GPU(size_t k) : impl_(std::make_unique<Impl>(k)) {}
+GPU::GPU(size_t k, NttVariant mode) : impl_(std::make_unique<Impl>(k, mode)) {}
+size_t GPU::ntt_dispatches() const { return impl_->transform.size(); }
+size_t GPU::opening_prefix() const { return impl_->opening_prefix; }
 GPU::~GPU() = default;
 const std::string& GPU::adapter() const { return impl_->name; }
 void GPU::push(std::span<const F> tile, bool encoded) { impl_->push(tile, encoded); }

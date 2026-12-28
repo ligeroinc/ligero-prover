@@ -80,8 +80,8 @@ Run from the worktree root after building both configurations. The measurement s
 
 ~~~sh
 python3 -B benchmarks/rv_sweep.py --plan
-python3 -B benchmarks/rv_sweep.py --cases 100k x100 x200 x500
-python3 -B benchmarks/rv_sweep.py --cases 1m 10m
+python3 -B benchmarks/rv_sweep.py --ntt base --cases 100k x100 x200 x500
+python3 -B benchmarks/rv_sweep.py --ntt base --cases 1m 10m
 python3 -B benchmarks/rv_report.py
 ~~~
 

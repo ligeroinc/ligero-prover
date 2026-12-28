@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include <zkp/rv/job.hpp>
+#include <zkp/rv/ntt.hpp>
 #include <filesystem>
 #include <iosfwd>
 
@@ -11,10 +12,12 @@ struct Metrics {
     uint64_t template_bytes{}, window{};
     double commit{}, reciprocal{}, tests{}, open{};
     std::string adapter;
+    size_t ntt_dispatches{}, opening_prefix{};
 };
 struct Options {
     size_t k=1024, workers=8;
     bool gpu=false;
+    NttVariant ntt=parse_ntt(default_ntt_name(k));
 };
 Metrics describe(const Job&,size_t k);
 Metrics prove(const Job&,Options,const std::filesystem::path&);

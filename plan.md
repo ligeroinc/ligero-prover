@@ -12,6 +12,8 @@ This is a research implementation inspired by [Jolt's division of responsibiliti
 
 **10M follow-up completed** — The [native and browser profile](docs/rv-10m-profile.md) records all seven 10M proofs, including the original WebGPU measurement. All passed fresh CPU verification. Updated suites passed 25/25 CPU and 31/31 hardware checks. The fastest native proof used 13-bit range checks, took 353.42 s across the proving passes and reached 1,244,972,352 bytes of peak footprint. The highest sampled 10M Chrome footprint was 1,619,439,232 bytes. Browser timings varied across repeats. All four shorter comparison proofs also verified.
 
+**NTT comparison completed** — The [NTT report](docs/rv-ntt.md) compares the original 256-element tile against shared512, radix4 and radix8 at K = 131,072, 3,964 slots per block and 13-bit range checks. After switching the default, the suites passed 25/25 CPU and 32/32 hardware tests. All 26 short and 14 full proofs verified. Radix-4 led both backends at 261.89 s native and 307.43 s in Chrome. The highest measured 10M footprint was 1,652,747,904 bytes in the Chrome process tree. All runs stayed below the measured budget. Native WebGPU and Chrome now default to 512-element radix-4 at K ≥ 512 and retain the original kernel at K = 256. Browser variability and a clock gap are recorded in the report.
+
 **Next action** — No outstanding benchmark checks. Use the [protocol guide](docs/rv-protocol.md) and [measurements](docs/rv-benchmarks.md) for reproduction. Independent protocol and privacy review remains a prerequisite for production deployment. See [execution log](docs/rv-progress.md).
 
 - [x] 1. Generic LogUp and two commitments

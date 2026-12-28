@@ -38,6 +38,7 @@ def profile(width, repeat=False):
           result["k"] == int(native["packing"]) == 131072 and
           result["limb"] == int(native["limb"]) == 8, "configuration")
     stats = result["gpu"]
+    check(stats.get("ntt", "base") == "base", "historical profile requires --ntt base")
     check(stats["timestamps"] and stats["invalidTimestamps"] == 0, "incomplete timestamps")
     check(stats["name"] == "apple / metal-3", "expected measured Metal backend")
     for peak in (result["peakFootprint"], result["peakRSS"], int(native["footprint"]), int(native["rss"])):
@@ -91,7 +92,7 @@ def control():
         tag = f"loop-{steps}-{block}-131072-8-8" + ("" if width == 8 else "-range13")
         cmd = [sys.executable, "-B", "benchmarks/rv_browser.py", "--steps", str(steps),
                "--block", str(block), "--range-limb", str(width), "--packing", "131072",
-               "--limb", "8", "--workers", "8"]
+               "--limb", "8", "--workers", "8", "--ntt", "base"]
         with (WEB / (label+".log")).open("w") as log:
             subprocess.run(cmd, stdout=log, check=True)
         data = json.loads((WEB / (tag+".json")).read_text())

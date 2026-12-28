@@ -2,6 +2,8 @@
 #include <zkp/rv/gpu.hpp>
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <chrono>
 #include <cstring>
 #include <iostream>
@@ -96,10 +98,30 @@ void check_cache_bound(GPU& gpu) {
     }
 }
 
-void compare(size_t k, size_t rows, size_t triples, size_t repeats) {
+void check_plan(const GPU& gpu, size_t k, NttVariant variant) {
+    // Count binary stages independently of the dispatch builder. Pruned
+    // openings always stop at the 512-point forward stage. The baseline
+    // reaches that size with one extra pass after the 256-point tile.
+    const bool base = variant == NttVariant::base;
+    const size_t tile = base ? 256 : 512;
+    const size_t stages = variant == NttVariant::radix8 ? 3 :
+                          variant == NttVariant::radix4 ? 2 : 1;
+    const auto global = [=](size_t length) {
+        return (std::countr_zero(length / tile) + stages - 1) / stages;
+    };
+    const size_t locals_and_inverse = 2 + global(k);
+    if (gpu.ntt_dispatches() != locals_and_inverse + global(4 * k) ||
+        gpu.opening_prefix() != locals_and_inverse + size_t(base))
+        throw std::runtime_error("Unexpected WebGPU NTT dispatch plan");
+}
+
+void compare(size_t k, size_t rows, size_t triples, size_t repeats,
+             NttVariant variant = NttVariant::base) {
     const size_t n = 4 * k;
-    GPU gpu(k);
-    std::cout << gpu.adapter() << " K=" << k << " rows=" << rows << '\n';
+    GPU gpu(k, variant);
+    std::cout << gpu.adapter() << " K=" << k << " rows=" << rows
+              << " dispatches=" << gpu.ntt_dispatches() << " prefix=" << gpu.opening_prefix() << '\n';
+    check_plan(gpu, k, variant);
     if (k == 256) check_inverse(gpu);
     if (k == 32768) check_cache_bound(gpu);
     Codec codec(k);
@@ -117,6 +139,8 @@ void compare(size_t k, size_t rows, size_t triples, size_t repeats) {
     // the 256-column limit of the compact NTT and its full-NTT fallback.
     std::vector<size_t> indices(n);
     std::iota(indices.begin(), indices.end(), 0);
+    if (k <= 4096 && gpu.gather(raw, indices) != words)
+        throw std::runtime_error("WebGPU full codeword mismatch");
     std::shuffle(indices.begin(), indices.end(), std::mt19937(42));
     for (size_t samples : std::array<size_t, 4>{1, batch::samples, 256, 257}) {
         auto selected = std::span(indices).first(samples);
@@ -202,11 +226,23 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (argc != 1) throw std::invalid_argument("usage: rv_gpu_test [--benchmark K]");
+        check_plan(GPU(256), 256, NttVariant::base);
+        check_plan(GPU(131072), 131072, NttVariant::radix4);
         compare(256, 1, 0, 2);
         compare(1024, 7, 2, 19); // odd row count, crosses the upload window
         compare(32768, 4, 1, 2);
         compare(65536, 3, 1, 2);
         compare(131072, 3, 1, 2);
+        for (auto variant : {NttVariant::shared512, NttVariant::radix4, NttVariant::radix8}) {
+            try {
+                GPU invalid(256, variant);
+                throw std::runtime_error("WebGPU accepted a 512-point tile at K=256");
+            } catch (const std::invalid_argument&) {}
+            // Exercise zero, one, two and three global inverse stages, so
+            // radix-8 covers every remainder in both transform directions.
+            for (size_t k : {512, 1024, 2048, 4096, 131072})
+                compare(k, 3, 1, 2, variant);
+        }
         return 0;
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

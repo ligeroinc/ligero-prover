@@ -23,7 +23,7 @@ struct Settings {
 @group(0) @binding(2) var<storage, read> factors : array<bigint>;
 @group(0) @binding(3) var<uniform> cfg : Settings;
 
-const threads = 128u;
+const threads = @BATCH_NTT_THREADS@u;
 const tile_size = 2u * threads;
 var<workgroup> tile : array<bigint, tile_size>;
 
@@ -132,3 +132,5 @@ fn forward_pass(@builtin(global_invocation_id) id : vec3u) {
     dst_rows[pos] = v.lo;
     dst_rows[pos + h] = v.hi;
 }
+
+@RV_NTT_RADIX@

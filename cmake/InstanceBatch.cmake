@@ -53,10 +53,16 @@ option(LIGERO_BATCH_WEBGPU "Enable native Dawn acceleration for batch proving" O
 if(LIGERO_BATCH_WEBGPU)
   find_package(Dawn CONFIG REQUIRED)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    shader/bigint.wgsl.in shader/bn254fr.wgsl.in)
+    shader/bigint.wgsl.in shader/bn254fr.wgsl.in shader/rv_radix.wgsl)
   file(READ shader/bigint.wgsl.in LIGETRON_WGSL_BIGINT_CONTENT)
   file(READ shader/bn254fr.wgsl.in LIGETRON_WGSL_BN254FR_CONTENT)
+  # Keep the edit-distance and reference RV pipelines on the original shader.
+  set(BATCH_NTT_THREADS 128)
+  set(RV_NTT_RADIX "")
   configure_file(shader/batch_ntt.wgsl.in shader/batch_ntt.wgsl @ONLY)
+  set(BATCH_NTT_THREADS 256)
+  file(READ shader/rv_radix.wgsl RV_NTT_RADIX)
+  configure_file(shader/batch_ntt.wgsl.in shader/rv_ntt512.wgsl @ONLY)
   configure_file(shader/batch_tests.wgsl.in shader/batch_tests.wgsl @ONLY)
   configure_file(shader/batch_sha256.wgsl shader/batch_sha256.wgsl COPYONLY)
 
@@ -158,6 +164,10 @@ set_tests_properties(rv_wide_mismatch PROPERTIES DEPENDS rv_wide_verify WILL_FAI
 add_executable(rv_replay_test tests/rv_replay.cpp)
 target_link_libraries(rv_replay_test PRIVATE rv_protocol)
 if(LIGERO_BATCH_WEBGPU)
+  add_test(NAME rv_ntt_default COMMAND riscv_batch prove ${guest_args} --block 16 --packing 4096
+           --limb 4 --backend webgpu --proof loop-ntt-default.rv)
+  set_tests_properties(rv_ntt_default PROPERTIES DEPENDS rv_fixture
+      PASS_REGULAR_EXPRESSION "ntt=radix4 ntt_dispatches=7 opening_prefix=4.*verified=1")
   add_test(NAME rv_replay COMMAND rv_replay_test webgpu replay.rv)
 else()
   add_test(NAME rv_replay COMMAND rv_replay_test cpu replay.rv)

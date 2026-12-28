@@ -33,7 +33,7 @@ onmessage = async ({data}) => {
         const [a,na,b,nb,c,nc]=data.args;
         const x=heap.subarray(a,a+na), y=heap.subarray(b,b+nb), z=heap.subarray(c,c+nc);
         switch(data.op) {
-            case 0: gpu=await createGPU(config.k,x,heap); break;
+            case 0: gpu=await createGPU(config.k,x,heap,config.ntt); break;
             case 1: await gpu.push(x,false); break;
             case 2: await gpu.finishCommit(x); break;
             case 3: await gpu.push(x,true); break;
@@ -60,6 +60,7 @@ onmessage = async ({data}) => {
         if([0,2,5,7].includes(data.op) || now-last>45000) {
             last=now;
             await post("/event",JSON.stringify({running:gpu.adapter,op:data.op,calls:gpu.stats.calls,
+                ntt:gpu.stats.ntt,nttDispatches:gpu.stats.nttDispatches,openingPrefix:gpu.stats.openingPrefix,
                 liveGPUBytes:gpu.stats.gpuBufferBytes,cacheHits:gpu.stats.cacheHits}));
         }
         notify(1);

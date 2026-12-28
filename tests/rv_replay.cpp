@@ -21,6 +21,9 @@ int main(int argc,char** argv) try {
     std::vector<Run> runs;
     for(uint32_t input:{1u,0xfffffffdu,29u}) runs.push_back({input,loop_output(35,input)});
     Trace trace(program,runs,39,8,4);
+    static_assert(Options{256,8,true}.ntt==NttVariant::base);
+    static_assert(Options{512,8,true}.ntt==NttVariant::radix4);
+    static_assert(Options{131072,8,true}.ntt==NttVariant::radix4);
     Options cpu{1024,8};
     if(action=="verify") {
         verify(trace.job,cpu,path);
@@ -35,9 +38,11 @@ int main(int argc,char** argv) try {
     auto stats=testing::prove(trace.job,cpu,path,same);
     check(stats.window<15 && file(path)==reference,"parallel replay mismatch");
     if(action=="webgpu") {
-        auto device=testing::prove(trace.job,{1024,8,true},path,same);
-        std::cout<<device.adapter<<"\n";
-        check(!device.adapter.empty() && file(path)==reference,"CPU/Metal proof mismatch");
+        for(auto mode : {NttVariant::base, NttVariant::shared512, NttVariant::radix4, NttVariant::radix8}) {
+            auto device=testing::prove(trace.job,{1024,8,true,mode},path,same);
+            std::cout<<device.adapter<<" dispatches="<<device.ntt_dispatches<<"\n";
+            check(!device.adapter.empty() && file(path)==reference,"CPU/Metal proof mismatch");
+        }
     } else check(action=="cpu","unexpected backend");
     verify(trace.job,cpu,path);
     std::cout<<"identical "<<stats.bytes<<" bytes, 15 blocks, window "<<stats.window<<"\n";

@@ -126,7 +126,7 @@ def results_path(path, range_limb):
     return path.with_name(f"{path.stem}-range{range_limb}{path.suffix}")
 
 
-def measure(config, backend, range_limb=8, label=""):
+def measure(config, backend, range_limb=8, label="", ntt=None):
     case = config["case"]
     base = fixture(case)
     tag = case + "-" + backend + ("" if range_limb == 8 else f"-range{range_limb}")
@@ -152,6 +152,8 @@ def measure(config, backend, range_limb=8, label=""):
         raise RuntimeError("insufficient free space")
     p = ["/usr/bin/time", "-l", CPU if backend == "cpu" else GPU,
          "prove", *args, "--backend", backend]
+    if backend == "webgpu" and ntt is not None:
+        p.extend(["--ntt", ntt])
     v = [CPU, "verify", *args]
     print(time.strftime("%T"), "starting", tag, "free", free, "upper", config["upper_bytes"],
           flush=True)
@@ -205,6 +207,8 @@ def main():
     cli.add_argument("--plan", action="store_true", help="regenerate the public shape search")
     cli.add_argument("--cases", nargs="+", choices=CASES)
     cli.add_argument("--backends", nargs="+", choices=("cpu", "webgpu"), default=["cpu", "webgpu"])
+    cli.add_argument("--ntt", choices=("base", "shared512", "radix4", "radix8"),
+                     help="override the native WebGPU NTT")
     cli.add_argument("--range-limb", type=int, choices=(8, 13), default=8)
     cli.add_argument("--label", default="", help="append a label to proof, log and result names")
     opt = cli.parse_args()
@@ -216,7 +220,7 @@ def main():
         selected = {r["case"]: r for r in csv.DictReader(f) if r["selected"]=="1"}
     for case in opt.cases or CASES:
         for backend in opt.backends:
-            measure(selected[case], backend, opt.range_limb, opt.label)
+            measure(selected[case], backend, opt.range_limb, opt.label, opt.ntt)
 
 
 if __name__ == "__main__":
