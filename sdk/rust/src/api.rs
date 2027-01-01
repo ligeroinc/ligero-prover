@@ -200,6 +200,7 @@ where
     oblivious_if(a > b, a, b)
 }
 
+#[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "env")]
 extern "C" {
     /// Assert that a value is zero
@@ -244,6 +245,7 @@ extern "C" {
 }
 
 // WASI imports
+#[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "wasi_snapshot_preview1")]
 extern "C" {
     #[link_name = "args_sizes_get"]
@@ -252,3 +254,5 @@ extern "C" {
     #[link_name = "args_get"]
     fn _args_get(argv: *mut *mut u8, buf: *mut u8) -> i32;
 }
+#[cfg(not(target_arch = "wasm32"))]
+use crate::native_host::{env::*, wasi::*};

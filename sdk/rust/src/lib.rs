@@ -32,9 +32,11 @@ pub mod poseidon2;
 pub mod sha2;
 pub mod uint256;
 pub mod vbn254fr;
-// private modules
-mod poseidon2_constant;
-mod poseidon_constant;
+pub mod poseidon2_constant;
+pub mod poseidon_constant;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod native_host;
 
 // Re-export core types and functions for convenience
 pub use api::*;

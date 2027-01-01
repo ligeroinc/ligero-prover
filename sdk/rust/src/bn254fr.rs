@@ -1413,6 +1413,7 @@ pub fn assert_equal_bytes(x: &Bn254Fr, bytes: &[u8], order: i32) {
 // `bn254fr_bigint_*` imports are declared alongside the types that consume them, in
 // `bn254fr_bigint.rs` and `uint256.rs`, so that their slice-of-`Bn254Fr` wrappers can stay
 // private to those modules.
+#[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "bn254fr")]
 extern "C" {
     // Memory management
@@ -1560,3 +1561,6 @@ extern "C" {
     #[link_name = "bn254fr_assert_equal_bytes"]
     fn _bn254fr_assert_equal_bytes(x: *const bn254fr_t, bytes: *const u8, size: u32, order: i32);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::native_host::bn254fr::*;
