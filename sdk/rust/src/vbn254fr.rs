@@ -23,14 +23,14 @@ use std::ffi::CString;
 /// This is an opaque handle to a vector of field elements managed by the Ligetron backend.
 #[repr(C)]
 pub struct VBn254Fr {
-    vhandle: u32,
+    pub(crate) vhandle: u32,
 }
 
 /// A constant value that can be used in vectorized operations
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VBn254FrConstant {
-    data: [u32; 8],
+    pub(crate) data: [u32; 8],
 }
 
 impl Clone for VBn254Fr {
@@ -432,6 +432,7 @@ impl VBn254FrConstant {
 }
 
 // Import declarations for all vectorized BN254FR functions
+#[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "vbn254fr")]
 extern "C" {
     // Memory management
@@ -507,3 +508,5 @@ extern "C" {
     #[link_name = "vbn254fr_assert_equal"]
     fn _vbn254fr_assert_equal(x: *const VBn254Fr, y: *const VBn254Fr);
 }
+#[cfg(not(target_arch = "wasm32"))]
+use crate::native_host::vbn254fr::*;
